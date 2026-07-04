@@ -31,7 +31,26 @@ from PyQt6.QtWebEngineCore import (
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 
-DEFAULT_DOWNLOAD_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
+PRIMARY_DOWNLOAD_DIR = r"D:\Downloads"
+FALLBACK_DOWNLOAD_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+def resolve_default_download_dir():
+    """Return the preferred default download directory for this machine.
+
+    The app is intended to run on one specific Windows PC that has a D:
+    drive, so PRIMARY_DOWNLOAD_DIR is used whenever that drive is present.
+    On any other machine (e.g. no D: drive), fall back to the current
+    user's home Downloads folder so startup doesn't crash.
+    """
+    drive, _ = os.path.splitdrive(PRIMARY_DOWNLOAD_DIR)
+    drive_root = drive + os.sep
+    if os.path.isdir(drive_root):
+        return PRIMARY_DOWNLOAD_DIR
+    return FALLBACK_DOWNLOAD_DIR
+
+
+DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
 APP_VERSION = "0.1.0"

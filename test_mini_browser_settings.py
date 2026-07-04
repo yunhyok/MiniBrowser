@@ -83,9 +83,38 @@ class SettingsTests(unittest.TestCase):
             "https://example.com",
         )
 
-    def test_default_download_dir_is_under_home_directory(self):
+    def test_resolve_default_download_dir_uses_primary_when_drive_present(self):
+        real_isdir = os.path.isdir
+        drive, _ = os.path.splitdrive(mini_browser.PRIMARY_DOWNLOAD_DIR)
+        drive_root = drive + os.sep
+
+        def fake_isdir(path):
+            if path == drive_root:
+                return True
+            return real_isdir(path)
+
+        with patch("os.path.isdir", side_effect=fake_isdir):
+            result = mini_browser.resolve_default_download_dir()
+
+        self.assertEqual(result, mini_browser.PRIMARY_DOWNLOAD_DIR)
+        self.assertEqual(mini_browser.PRIMARY_DOWNLOAD_DIR, r"D:\Downloads")
+
+    def test_resolve_default_download_dir_falls_back_when_drive_missing(self):
+        real_isdir = os.path.isdir
+        drive, _ = os.path.splitdrive(mini_browser.PRIMARY_DOWNLOAD_DIR)
+        drive_root = drive + os.sep
+
+        def fake_isdir(path):
+            if path == drive_root:
+                return False
+            return real_isdir(path)
+
+        with patch("os.path.isdir", side_effect=fake_isdir):
+            result = mini_browser.resolve_default_download_dir()
+
+        self.assertEqual(result, mini_browser.FALLBACK_DOWNLOAD_DIR)
         home = os.path.expanduser("~")
-        self.assertTrue(mini_browser.DEFAULT_DOWNLOAD_DIR.startswith(home))
+        self.assertTrue(mini_browser.FALLBACK_DOWNLOAD_DIR.startswith(home))
 
     def test_normalize_url_treats_text_with_spaces_as_search_query(self):
         self.assertEqual(
