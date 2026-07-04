@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 APP_NAME = "MiniBrowser"
-VERSION = "1.0.0"
+VERSION = "0.1.0"
 
 
 def resource_path(name):

@@ -46,7 +46,7 @@ Remove-Item -LiteralPath "$installRoot" -Recurse -Force -ErrorAction SilentlyCon
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MiniBrowser"
 New-Item -Path $uninstallKey -Force | Out-Null
 Set-ItemProperty -Path $uninstallKey -Name DisplayName -Value "MiniBrowser"
-Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value "1.0.0"
+Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value "0.1.0"
 Set-ItemProperty -Path $uninstallKey -Name Publisher -Value "MiniBrowser"
 Set-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $installRoot
 Set-ItemProperty -Path $uninstallKey -Name DisplayIcon -Value $appExe

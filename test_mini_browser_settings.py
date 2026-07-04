@@ -32,7 +32,8 @@ class SettingsTests(unittest.TestCase):
 
             actual = mini_browser.resource_path("assets", "minibrowser.ico")
 
-            self.assertEqual(actual, r"C:\Temp\MiniBrowserExtract\assets\minibrowser.ico")
+            expected = os.path.join(r"C:\Temp\MiniBrowserExtract", "assets", "minibrowser.ico")
+            self.assertEqual(actual, expected)
         finally:
             if had_meipass:
                 sys._MEIPASS = original_meipass
@@ -62,6 +63,53 @@ class SettingsTests(unittest.TestCase):
 
             self.assertEqual(settings["home_page"], mini_browser.START_URL)
             self.assertEqual(settings["download_dir"], mini_browser.DEFAULT_DOWNLOAD_DIR)
+
+    def test_normalize_url_passes_about_blank_through_unchanged(self):
+        self.assertEqual(mini_browser.normalize_url("about:blank"), "about:blank")
+
+    def test_normalize_url_adds_https_scheme_to_bare_domain(self):
+        self.assertEqual(
+            mini_browser.normalize_url("example.com"),
+            "https://example.com",
+        )
+
+    def test_normalize_url_strips_quotes_and_whitespace(self):
+        self.assertEqual(
+            mini_browser.normalize_url('  "https://example.com"  '),
+            "https://example.com",
+        )
+        self.assertEqual(
+            mini_browser.normalize_url("  'example.com'  "),
+            "https://example.com",
+        )
+
+    def test_default_download_dir_is_under_home_directory(self):
+        home = os.path.expanduser("~")
+        self.assertTrue(mini_browser.DEFAULT_DOWNLOAD_DIR.startswith(home))
+
+    def test_normalize_url_treats_text_with_spaces_as_search_query(self):
+        self.assertEqual(
+            mini_browser.normalize_url("python tutorials"),
+            "https://www.google.com/search?q=python+tutorials",
+        )
+
+    def test_normalize_url_treats_single_word_without_dot_as_search_query(self):
+        self.assertEqual(
+            mini_browser.normalize_url("localhost"),
+            "https://www.google.com/search?q=localhost",
+        )
+
+    def test_normalize_url_still_expands_bare_domain_with_dot(self):
+        self.assertEqual(
+            mini_browser.normalize_url("example.com"),
+            "https://example.com",
+        )
+
+    def test_normalize_url_leaves_scheme_with_colon_alone(self):
+        self.assertEqual(
+            mini_browser.normalize_url("localhost:8080"),
+            "https://localhost:8080",
+        )
 
 
 class FakeSignal:

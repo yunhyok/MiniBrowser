@@ -10,5 +10,6 @@ dist/
 
 installer/MiniBrowser-payload.zip
 installer/__pycache__/
+installer/MiniBrowserSetup.spec
 
 *.log
