@@ -1,9 +1,11 @@
 import json
 import os
+import shutil
 import sys
 import urllib.parse
 
-from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
+from PyQt6 import sip
+from PyQt6.QtCore import QLockFile, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
@@ -25,6 +27,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtWebEngineCore import (
     QWebEngineDownloadRequest,
     QWebEnginePage,
+    QWebEnginePermission,
     QWebEngineProfile,
     QWebEngineSettings,
 )
@@ -53,15 +56,20 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.3.0"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
-APP_DATA_DIR = os.path.join(
-    os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
-    "MiniBrowser",
+APP_DATA_DIR = os.environ.get(
+    "MINIBROWSER_APP_DATA_DIR",
+    os.path.join(
+        os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
+        "MiniBrowser",
+    ),
 )
 PROFILE_DIR = os.path.join(APP_DATA_DIR, "profile")
 CACHE_DIR = os.path.join(APP_DATA_DIR, "cache")
 SETTINGS_FILE = os.path.join(APP_DATA_DIR, "settings.json")
+INSTANCE_LOCK_FILE = os.path.join(APP_DATA_DIR, "MiniBrowser.lock")
+PROFILE_CLEAR_REQUEST_FILE = os.path.join(APP_DATA_DIR, "clear-profile.requested")
 WEB_SCHEMES = {"http", "https", "file", "view-source", "about", "data", "blob"}
 APP_ICON_RELATIVE_PATH = ("assets", "minibrowser.ico")
 DOWNLOAD_PATH_MARKERS = (
@@ -242,16 +250,183 @@ def load_settings(path=SETTINGS_FILE):
             settings["home_page"] = normalize_url(home_page)
         if download_dir:
             settings["download_dir"] = download_dir
+        if "favorites" in loaded:
+            settings["favorites"] = sanitize_favorites(loaded.get("favorites"))
 
     return settings
 
 
 def save_settings(settings, path=SETTINGS_FILE):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    clean_settings = default_settings()
-    clean_settings.update(settings or {})
+    supplied_settings = settings or {}
+    clean_settings = {
+        "home_page": supplied_settings.get("home_page", START_URL),
+        "download_dir": supplied_settings.get("download_dir", DEFAULT_DOWNLOAD_DIR),
+    }
+    if "favorites" in supplied_settings:
+        clean_settings["favorites"] = sanitize_favorites(supplied_settings.get("favorites"))
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(clean_settings, handle, indent=2)
+
+
+FAVORITE_MAX_COUNT = 200
+FAVORITE_MAX_TITLE_LENGTH = 200
+TRUSTED_CLIPBOARD_HOSTS = (
+    "office.live.com",
+    "officeapps.live.com",
+    "onedrive.live.com",
+    "sharepoint.com",
+)
+
+
+def is_trusted_clipboard_origin(origin):
+    """Return whether *origin* is an HTTPS Microsoft/Office origin.
+
+    Host suffixes are matched on label boundaries, so an attacker-controlled
+    host such as ``evilsharepoint.com`` cannot match ``sharepoint.com``.
+    """
+    if isinstance(origin, QUrl):
+        if not origin.isValid() or origin.port() not in (-1, 443):
+            return False
+        if origin.userName() or origin.password():
+            return False
+        scheme = origin.scheme().lower()
+        hostname = origin.host().lower().rstrip(".")
+    else:
+        parsed = urllib.parse.urlparse(str(origin or "").strip())
+        try:
+            parsed_port = parsed.port
+        except ValueError:
+            return False
+        if parsed_port not in (None, 443) or parsed.username or parsed.password:
+            return False
+        scheme = parsed.scheme.lower()
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+
+    if scheme != "https" or not hostname:
+        return False
+    return any(
+        hostname == suffix or hostname.endswith("." + suffix)
+        for suffix in TRUSTED_CLIPBOARD_HOSTS
+    )
+
+
+def format_origin(origin):
+    """Return a safe canonical scheme/host/port label without path or userinfo."""
+    if not isinstance(origin, QUrl):
+        origin = QUrl(str(origin or ""))
+    if not origin.isValid() or not origin.scheme() or not origin.host():
+        return ""
+    host = origin.host()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{origin.port()}" if origin.port() != -1 else ""
+    return f"{origin.scheme().lower()}://{host}{port}"
+
+
+def sanitize_favorites(raw):
+    """Return a bounded, duplicate-free list of safe favorite records."""
+    if not isinstance(raw, list):
+        return []
+
+    cleaned = []
+    seen_urls = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        raw_url = item.get("url")
+        if not isinstance(raw_url, str):
+            continue
+        raw_url = raw_url.strip().strip("\"'")
+        if not raw_url:
+            continue
+        raw_scheme = urllib.parse.urlparse(raw_url).scheme.lower()
+        if raw_scheme and raw_scheme not in {"http", "https"}:
+            continue
+        url = normalize_url(raw_url)
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            continue
+        if parsed.username or parsed.password:
+            continue
+        try:
+            parsed.port
+        except ValueError:
+            continue
+        if url in seen_urls:
+            continue
+        title = item.get("title", "")
+        if not isinstance(title, str):
+            title = str(title or "")
+        title = title.strip()[:FAVORITE_MAX_TITLE_LENGTH] or parsed.hostname
+        cleaned.append({"title": title, "url": url})
+        seen_urls.add(url)
+        if len(cleaned) >= FAVORITE_MAX_COUNT:
+            break
+    return cleaned
+
+
+def create_persistent_profile(
+    parent=None,
+    storage_dir=PROFILE_DIR,
+    cache_dir=CACHE_DIR,
+    storage_name=APP_NAME,
+    profile_factory=QWebEngineProfile,
+):
+    """Create the shared on-disk profile used by every browser tab and popup."""
+    os.makedirs(storage_dir, exist_ok=True)
+    os.makedirs(cache_dir, exist_ok=True)
+
+    profile = profile_factory(storage_name, parent)
+    profile.setPersistentStoragePath(storage_dir)
+    profile.setCachePath(cache_dir)
+    profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
+    profile.setPersistentCookiesPolicy(
+        QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
+    )
+    profile.setPersistentPermissionsPolicy(
+        QWebEngineProfile.PersistentPermissionsPolicy.StoreInMemory
+    )
+
+    if profile.isOffTheRecord():
+        profile.deleteLater()
+        raise RuntimeError("MiniBrowser could not create its persistent browser profile.")
+
+    return profile
+
+
+def clear_profile_data(
+    profile_dir=PROFILE_DIR,
+    cache_dir=CACHE_DIR,
+    app_data_dir=APP_DATA_DIR,
+):
+    """Remove saved website sessions and cache without deleting app settings."""
+    root = os.path.abspath(app_data_dir)
+    targets = {os.path.abspath(profile_dir), os.path.abspath(cache_dir)}
+    for target in targets:
+        if target == root or os.path.commonpath([root, target]) != root:
+            raise RuntimeError("Refusing to clear a profile path outside MiniBrowser data.")
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+
+
+def request_profile_clear(marker_path=PROFILE_CLEAR_REQUEST_FILE):
+    os.makedirs(os.path.dirname(marker_path), exist_ok=True)
+    with open(marker_path, "w", encoding="utf-8") as handle:
+        handle.write("Clear MiniBrowser website profile before next start.\n")
+
+
+def process_pending_profile_clear(
+    marker_path=PROFILE_CLEAR_REQUEST_FILE,
+    profile_dir=PROFILE_DIR,
+    cache_dir=CACHE_DIR,
+    app_data_dir=APP_DATA_DIR,
+):
+    if not os.path.isfile(marker_path):
+        return False
+    clear_profile_data(profile_dir, cache_dir, app_data_dir)
+    os.remove(marker_path)
+    return True
 
 
 def looks_like_search_query(text):
@@ -314,11 +489,16 @@ class TabBar(QTabBar):
 
 
 class DownloadPage(QWebEnginePage):
-    def __init__(self, browser_window, profile=None):
-        if profile is None:
-            profile = QWebEngineProfile.defaultProfile()
-        super().__init__(profile, browser_window)
+    def __init__(self, browser_window, profile, parent):
+        super().__init__(profile, parent)
         self.browser_window = browser_window
+        permission_signal = getattr(self, "permissionRequested", None)
+        if permission_signal is not None:
+            permission_signal.connect(
+                lambda permission, page=self: browser_window.handle_permission_requested(
+                    permission, page
+                )
+            )
 
     def createWindow(self, window_type):
         return self.browser_window.create_popup_page()
@@ -380,10 +560,11 @@ class PopupWindow(QMainWindow):
         self.browser = BrowserView(browser_window, self)
         self.setCentralWidget(self.browser)
 
-        page = DownloadPage(browser_window, profile)
+        page = DownloadPage(browser_window, profile, self.browser)
         self.browser.setPage(page)
         browser_window.configure_settings(self.browser.settings())
         page.linkHovered.connect(browser_window.handle_link_hovered)
+        page.windowCloseRequested.connect(self.close)
 
         self.browser.urlChanged.connect(self.update_title)
 
@@ -393,8 +574,9 @@ class PopupWindow(QMainWindow):
 
 
 class MiniBrowser(QMainWindow):
-    def __init__(self, initial_url=START_URL):
+    def __init__(self, initial_url=START_URL, profile=None):
         super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(QIcon(resource_path(*APP_ICON_RELATIVE_PATH)))
         self.resize(1280, 840)
@@ -405,6 +587,7 @@ class MiniBrowser(QMainWindow):
         self.settings_data = load_settings()
         self.home_page = self.settings_data["home_page"]
         self.download_dir = self.settings_data["download_dir"]
+        self.favorites = sanitize_favorites(self.settings_data.get("favorites", []))
 
         try:
             os.makedirs(self.download_dir, exist_ok=True)
@@ -416,19 +599,8 @@ class MiniBrowser(QMainWindow):
                 fallback_dir = os.path.expanduser("~")
                 os.makedirs(fallback_dir, exist_ok=True)
                 self.download_dir = fallback_dir
-        os.makedirs(PROFILE_DIR, exist_ok=True)
-        os.makedirs(CACHE_DIR, exist_ok=True)
-
-        profile = QWebEngineProfile.defaultProfile()
-        profile.setPersistentStoragePath(PROFILE_DIR)
-        profile.setCachePath(CACHE_DIR)
-        profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
-        profile.setPersistentCookiesPolicy(
-            QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
-        )
-        profile.setPersistentPermissionsPolicy(
-            QWebEngineProfile.PersistentPermissionsPolicy.StoreOnDisk
-        )
+        if profile is None:
+            profile = create_persistent_profile(QApplication.instance())
         profile.downloadRequested.connect(self.handle_download)
         self.profile = profile
 
@@ -462,6 +634,7 @@ class MiniBrowser(QMainWindow):
         self.create_toolbar()
         self.create_menus()
         self.create_tab(normalize_url(initial_url or self.home_page))
+        self.refresh_favorites_menu()
 
     def create_actions(self):
         style = self.style()
@@ -518,6 +691,19 @@ class MiniBrowser(QMainWindow):
         self.focus_url_action.triggered.connect(self.focus_url_bar)
         self.addAction(self.focus_url_action)
 
+        self.saved_sign_ins_action = QAction("About Saved Sign-ins...", self)
+        self.saved_sign_ins_action.triggered.connect(self.show_saved_sign_ins_info)
+
+        self.clear_sign_ins_action = QAction("Clear Saved Sign-ins...", self)
+        self.clear_sign_ins_action.triggered.connect(self.clear_saved_sign_ins)
+
+        self.favorite_action = QAction("☆ Add to Favorites", self)
+        self.favorite_action.setCheckable(True)
+        self.favorite_action.setShortcut(QKeySequence("Ctrl+D"))
+        self.favorite_action.setToolTip("Add current page to Favorites (Ctrl+D)")
+        self.favorite_action.triggered.connect(self.toggle_current_favorite)
+        self.addAction(self.favorite_action)
+
     def create_toolbar(self):
         navbar = QToolBar("Navigation")
         navbar.setObjectName("NavigationToolBar")
@@ -532,6 +718,7 @@ class MiniBrowser(QMainWindow):
         navbar.addAction(self.home_action)
         navbar.addSeparator()
         navbar.addAction(self.new_tab_action)
+        navbar.addAction(self.favorite_action)
 
         new_tab_button = navbar.widgetForAction(self.new_tab_action)
         if new_tab_button is not None:
@@ -574,9 +761,16 @@ class MiniBrowser(QMainWindow):
         download_dir_action.triggered.connect(self.choose_download_folder)
         settings_menu.addAction(download_dir_action)
 
+        settings_menu.addSeparator()
+        settings_menu.addAction(self.saved_sign_ins_action)
+        settings_menu.addAction(self.clear_sign_ins_action)
+
+        self.favorites_menu = self.menuBar().addMenu("Favorites")
+        self.favorites_menu.aboutToShow.connect(self.refresh_favorites_menu)
+
     def create_tab(self, url=None, switch=True):
         browser = BrowserView(self, self.tabs)
-        page = DownloadPage(self, self.profile)
+        page = DownloadPage(self, self.profile, browser)
         browser.setPage(page)
         self.configure_settings(browser.settings())
         page.linkHovered.connect(self.handle_link_hovered)
@@ -610,12 +804,15 @@ class MiniBrowser(QMainWindow):
                 self.progress_bar.show()
             else:
                 self.progress_bar.hide()
+            self.refresh_favorite_state()
         else:
             self.progress_bar.hide()
+            self.refresh_favorite_state()
 
     def tab_url_changed(self, browser, url):
         if browser is self.current_browser():
             self.update_url(url)
+            self.refresh_favorite_state()
 
     def tab_title_changed(self, browser, title):
         index = self.tabs.indexOf(browser)
@@ -625,6 +822,7 @@ class MiniBrowser(QMainWindow):
             self.tabs.setTabToolTip(index, title or "New Tab")
             if browser is self.tabs.currentWidget():
                 self.update_window_title(title)
+                self.refresh_favorite_state()
 
     def tab_icon_changed(self, browser, icon):
         index = self.tabs.indexOf(browser)
@@ -650,9 +848,144 @@ class MiniBrowser(QMainWindow):
     def update_window_title(self, title):
         title = (title or "").strip()
         if title:
-            self.setWindowTitle(f"{title} — {APP_NAME}")
+            self.setWindowTitle(f"{title} - {APP_DISPLAY_NAME}")
         else:
             self.setWindowTitle(APP_DISPLAY_NAME)
+
+    def _favorite_url(self, url=None):
+        if url is None:
+            url = self.current_browser().url().toString()
+        if hasattr(url, "toString"):
+            url = url.toString()
+        if not isinstance(url, str) or not url.strip():
+            return ""
+        normalized = normalize_url(url)
+        parsed = urllib.parse.urlparse(normalized)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return ""
+        if parsed.username or parsed.password:
+            return ""
+        try:
+            parsed.port
+        except ValueError:
+            return ""
+        return normalized
+
+    def is_current_favorite(self):
+        tabs = getattr(self, "tabs", None)
+        if tabs is None or tabs.count() == 0:
+            return False
+        current_url = self._favorite_url()
+        return bool(current_url) and any(item["url"] == current_url for item in self.favorites)
+
+    def refresh_favorite_state(self):
+        if not hasattr(self, "favorite_action"):
+            return
+        saved = self.is_current_favorite()
+        self.favorite_action.blockSignals(True)
+        self.favorite_action.setChecked(saved)
+        self.favorite_action.setText("★ Remove from Favorites" if saved else "☆ Add to Favorites")
+        self.favorite_action.setToolTip(
+            "Remove current page from Favorites (Ctrl+D)"
+            if saved
+            else "Add current page to Favorites (Ctrl+D)"
+        )
+        self.favorite_action.blockSignals(False)
+
+    def refresh_favorites_menu(self):
+        if not hasattr(self, "favorites_menu"):
+            return
+        self.favorites_menu.clear()
+        add_action = self.favorites_menu.addAction("Add Current Page")
+        add_action.triggered.connect(self.add_current_favorite)
+        remove_action = self.favorites_menu.addAction("Remove Current Page")
+        remove_action.setEnabled(self.is_current_favorite())
+        remove_action.triggered.connect(self.remove_current_favorite)
+        self.favorites_menu.addSeparator()
+
+        if not self.favorites:
+            empty_action = self.favorites_menu.addAction("No saved favorites")
+            empty_action.setEnabled(False)
+        else:
+            for item in self.favorites:
+                action = self.favorites_menu.addAction(item["title"])
+                action.setToolTip(item["url"])
+                action.triggered.connect(
+                    lambda _checked=False, url=item["url"]: self.open_favorite(url)
+                )
+            self.favorites_menu.addSeparator()
+            manage_action = self.favorites_menu.addAction("Remove a Favorite...")
+            manage_action.triggered.connect(self.remove_favorite_dialog)
+
+    def add_current_favorite(self):
+        browser = self.current_browser()
+        return self.add_favorite(browser.url(), browser.title())
+
+    def add_favorite(self, url, title=""):
+        url = self._favorite_url(url)
+        if not url:
+            self.show_status_message("Only valid HTTP(S) pages can be saved as favorites.")
+            return False
+        title = str(title or "").strip() or urllib.parse.urlparse(url).hostname
+        for item in self.favorites:
+            if item["url"] == url:
+                if title and item["title"] != title:
+                    item["title"] = title[:FAVORITE_MAX_TITLE_LENGTH]
+                    self.persist_user_settings()
+                self.refresh_favorite_state()
+                self.show_status_message("Already saved in Favorites.")
+                return False
+        self.favorites.append({"title": title[:FAVORITE_MAX_TITLE_LENGTH], "url": url})
+        self.favorites = sanitize_favorites(self.favorites)
+        self.persist_user_settings()
+        self.refresh_favorite_state()
+        self.show_status_message("Added to Favorites.")
+        return True
+
+    def remove_favorite(self, url):
+        normalized = self._favorite_url(url)
+        if not normalized:
+            return False
+        original_count = len(self.favorites)
+        self.favorites = [item for item in self.favorites if item["url"] != normalized]
+        removed = len(self.favorites) != original_count
+        if removed:
+            self.persist_user_settings()
+            self.refresh_favorite_state()
+            self.show_status_message("Removed from Favorites.")
+        return removed
+
+    def remove_current_favorite(self):
+        return self.remove_favorite(self.current_browser().url())
+
+    def toggle_current_favorite(self):
+        if self.is_current_favorite():
+            return self.remove_current_favorite()
+        return self.add_current_favorite()
+
+    def open_favorite(self, url):
+        normalized = self._favorite_url(url)
+        if normalized:
+            self.current_browser().setUrl(QUrl(normalized))
+            return True
+        return False
+
+    def remove_favorite_dialog(self):
+        if not self.favorites:
+            return
+        labels = [f"{item['title']} ({item['url']})" for item in self.favorites]
+        selected, accepted = QInputDialog.getItem(
+            self,
+            "Remove Favorite",
+            "Select a favorite to remove:",
+            labels,
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        index = labels.index(selected)
+        self.remove_favorite(self.favorites[index]["url"])
 
     def close_tab(self, index):
         if index < 0:
@@ -674,6 +1007,115 @@ class MiniBrowser(QMainWindow):
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
+
+    @staticmethod
+    def _permission_value(permission, name, default=None):
+        value = getattr(permission, name, default)
+        try:
+            return value() if callable(value) else value
+        except (RuntimeError, TypeError):
+            return default
+
+    @staticmethod
+    def _permission_action(permission, action):
+        callback = getattr(permission, action, None)
+        if callback is None:
+            return False
+        try:
+            callback()
+            return True
+        except RuntimeError:
+            return False
+
+    def handle_permission_requested(self, permission, page=None):
+        """Gate clipboard read/write permissions by HTTPS origin."""
+        permission_type = self._permission_value(permission, "permissionType")
+        clipboard_type = QWebEnginePermission.PermissionType.ClipboardReadWrite
+        if not (
+            permission_type == clipboard_type
+            or permission_type == getattr(clipboard_type, "value", object())
+            or getattr(permission_type, "name", None) == clipboard_type.name
+        ):
+            self._permission_action(permission, "deny")
+            return
+
+        origin = self._permission_value(permission, "origin", QUrl())
+        if not isinstance(origin, QUrl) and origin:
+            origin = QUrl(str(origin))
+        valid_origin = isinstance(origin, QUrl) and origin.isValid()
+        if not valid_origin or origin.scheme().lower() != "https" or not origin.host():
+            self._permission_action(permission, "deny")
+            return
+
+        top_level_origin = ""
+        if page is not None:
+            page_url = self._permission_value(page, "url", QUrl())
+            if not isinstance(page_url, QUrl) and page_url:
+                page_url = QUrl(str(page_url))
+            top_level_origin = format_origin(page_url)
+
+        recognized = is_trusted_clipboard_origin(origin)
+        request_label = "recognized Office/OneDrive/SharePoint" if recognized else "this site"
+        requester_origin = format_origin(origin)
+        provenance = (
+            f"\nTop-level page: {top_level_origin}"
+            if top_level_origin and top_level_origin != requester_origin
+            else ""
+        )
+
+        answer = QMessageBox.question(
+            self,
+            f"Clipboard Access - {APP_DISPLAY_NAME}",
+            f"Allow {request_label} ({requester_origin}) to read and write the clipboard?{provenance}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            if self._permission_action(permission, "grant"):
+                self.show_status_message(f"Clipboard access allowed for {origin.host()}.")
+        else:
+            self._permission_action(permission, "deny")
+            self.show_status_message(f"Clipboard access denied for {origin.host()}.")
+
+    def show_saved_sign_ins_info(self):
+        QMessageBox.information(
+            self,
+            f"Saved Sign-ins - {APP_DISPLAY_NAME}",
+            "MiniBrowser uses one shared browser profile for every website. Sites can "
+            "store persistent cookies and local website data in:\n"
+            f"{PROFILE_DIR}\n\n"
+            "Supported sessions can remain signed in after a normal restart. This data can "
+            "preserve account access and should be treated as sensitive. MiniBrowser does "
+            "not store account passwords in settings.json.\n\n"
+            "Google may reject sign-in inside an embedded browser. Microsoft work or school "
+            "accounts may require a system browser because of organization policy, "
+            "Conditional Access, or passwordless sign-in requirements.",
+        )
+
+    def clear_saved_sign_ins(self):
+        answer = QMessageBox.question(
+            self,
+            f"Clear Saved Sign-ins - {APP_DISPLAY_NAME}",
+            "Clear saved sign-ins and website data for every site?\n\n"
+            "MiniBrowser will close. Persistent cookies, local website storage, and cache "
+            "will be deleted before the next start. Home page and download-folder settings "
+            "will be kept.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            request_profile_clear()
+        except OSError as error:
+            QMessageBox.critical(
+                self,
+                f"Clear Saved Sign-ins - {APP_DISPLAY_NAME}",
+                f"MiniBrowser could not schedule the profile cleanup.\n\n{error}",
+            )
+            return
+        self.close()
 
     def navigate_to_url(self):
         text = self.url_bar.text().strip()
@@ -825,6 +1267,7 @@ class MiniBrowser(QMainWindow):
     def persist_user_settings(self):
         self.settings_data["home_page"] = self.home_page
         self.settings_data["download_dir"] = self.download_dir
+        self.settings_data["favorites"] = sanitize_favorites(self.favorites)
         save_settings(self.settings_data)
 
     def set_current_page_as_home(self):
@@ -864,13 +1307,62 @@ class MiniBrowser(QMainWindow):
         self.persist_user_settings()
 
 
-if __name__ == "__main__":
-    app = QApplication(sys.argv)
+def finalize_browser_session(app, window, profile):
+    """Destroy all browser pages before destroying their shared profile."""
+    if window is not None and not sip.isdeleted(window):
+        sip.delete(window)
+    app.processEvents()
+    if profile is not None and not sip.isdeleted(profile):
+        sip.delete(profile)
+    app.processEvents()
+
+
+def main(argv=None):
+    argv = list(sys.argv if argv is None else argv)
+    app = QApplication(argv)
     QApplication.setApplicationName(APP_NAME)
     QApplication.setApplicationVersion(APP_VERSION)
     app.setWindowIcon(QIcon(resource_path(*APP_ICON_RELATIVE_PATH)))
     app.setStyleSheet(APP_STYLESHEET)
 
-    window = MiniBrowser(get_initial_url(sys.argv))
-    window.showMaximized()
-    sys.exit(app.exec())
+    os.makedirs(APP_DATA_DIR, exist_ok=True)
+    instance_lock = QLockFile(INSTANCE_LOCK_FILE)
+    if not instance_lock.tryLock(100):
+        QMessageBox.information(
+            None,
+            APP_DISPLAY_NAME,
+            "MiniBrowser is already running. Close the existing window before starting "
+            "another instance.",
+        )
+        return 0
+
+    profile = None
+    window = None
+    try:
+        try:
+            process_pending_profile_clear()
+        except OSError as error:
+            QMessageBox.critical(
+                None,
+                f"Clear Saved Sign-ins - {APP_DISPLAY_NAME}",
+                "MiniBrowser could not clear the saved website profile. Close any remaining "
+                f"MiniBrowser processes and try again.\n\n{error}",
+            )
+            return 1
+        profile = create_persistent_profile(app)
+        window = MiniBrowser(get_initial_url(argv), profile=profile)
+        window.showMaximized()
+        if "--smoke-test" in argv:
+            QTimer.singleShot(3000, window.close)
+        exit_code = app.exec()
+        finalize_browser_session(app, window, profile)
+        window = None
+        profile = None
+        return exit_code
+    finally:
+        finalize_browser_session(app, window, profile)
+        instance_lock.unlock()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
