@@ -1,0 +1,41 @@
+{
+  "ownershipMarker": "Owned by Markdown HTML Companion v0.1.0",
+  "schemaVersion": 1,
+  "generator": {
+    "name": "Markdown HTML Companion",
+    "version": "0.1.0"
+  },
+  "generatedAt": "2026-08-11T01:59:12.991419+00:00",
+  "repository": "yunhyok/MiniBrowser",
+  "baseBranch": "main",
+  "baseSha": "beace1c8394bd307559f234fed16d573090cf9d6",
+  "branch": "codex/add-html-companions-20260811",
+  "sourceMarkdownCount": 1,
+  "generatedHtmlCount": 1,
+  "documents": [
+    {
+      "source": "README.md",
+      "sourceBlobSha": "ab0f972407624383ccc056f242900224836c02c4",
+      "sourceSha256": "add70d471d627d82b538fc729f9eaa1f2029ec174944d759e75a622dd8c6b428",
+      "output": "README.companion.html",
+      "outputSha256": "623cc68aaca2fbb0288afada0a4538cb5ab01fda051f32e3a78176ab40db3c1e",
+      "headingCount": 5,
+      "visualClassification": "NONE",
+      "visualTitle": "MiniBrowser build instructions",
+      "diagramAdded": false,
+      "evidence": [
+        {
+          "lineStart": 5,
+          "lineEnd": 14,
+          "summary": "Project layout and generated output paths are listed."
+        },
+        {
+          "lineStart": 16,
+          "lineEnd": 56,
+          "summary": "Run, rebuild, and installer commands are documented."
+        }
+      ],
+      "urlCount": 6
+    }
+  ]
+}
