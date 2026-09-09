@@ -1,41 +1,64 @@
+param(
+    [string]$Python = "",
+    [string]$ISCC = "",
+    [string]$MyAppId = "MiniBrowser",
+    [string]$MyAppName = "MiniBrowser",
+    [string]$MyOutputBaseFilename = "MiniBrowserSetup",
+    [switch]$SkipRemoteRuntime,
+    [switch]$SkipAppBuild
+)
 $ErrorActionPreference = "Stop"
+$root = [IO.Path]::GetFullPath($PSScriptRoot)
+if (-not $Python) { $Python = Join-Path $root ".venv\Scripts\python.exe" }
+$Python = (Get-Command $Python -ErrorAction Stop).Source
+if (-not $ISCC) {
+    $ISCC = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
+}
+$ISCC = (Get-Command $ISCC -ErrorAction Stop).Source
 
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$versionMatch = Select-String -LiteralPath (Join-Path $root "mini_browser.py") -Pattern '^APP_VERSION = "([^"]+)"$'
+$appVersion = $versionMatch.Matches.Groups[1].Value
+if (-not $appVersion) { throw "Could not read APP_VERSION from mini_browser.py." }
+if ([IO.Path]::GetFileName($MyOutputBaseFilename) -ne $MyOutputBaseFilename) {
+    throw "MyOutputBaseFilename must be a file name, not a path."
+}
+
 $distApp = Join-Path $root "dist\MiniBrowser"
-$payload = Join-Path $root "installer\MiniBrowser-payload.zip"
-$setup = Join-Path $root "dist\MiniBrowserSetup.exe"
-$installerScript = Join-Path $root "installer\install_mini_browser.py"
-$installerWork = Join-Path $root "build\MiniBrowserSetup"
-$icon = Join-Path $root "assets\minibrowser.ico"
+$setup = Join-Path $root "dist\$MyOutputBaseFilename.exe"
+$portable = Join-Path $root "dist\MiniBrowser-$appVersion-portable.zip"
+$oldPath = $env:PATH
+Push-Location $root
+try {
+    # Keep foreign Qt/Poppler DLLs out of the frozen application.
+    $env:PATH = "$(Split-Path -Parent $Python);$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+    if (-not $SkipAppBuild) {
+        if (-not $SkipRemoteRuntime) {
+            & $Python (Join-Path $root "tools\prepare_remote_runtime.py")
+            if ($LASTEXITCODE -ne 0) { throw "Remote browser preparation failed." }
+        }
+        & $Python -m PyInstaller --noconfirm --clean (Join-Path $root "MiniBrowser.spec")
+        if ($LASTEXITCODE -ne 0) { throw "Application build failed." }
+        if (-not $SkipRemoteRuntime) {
+            Copy-Item -LiteralPath (Join-Path $root "runtime") -Destination (Join-Path $distApp "runtime") -Recurse
+        }
+    }
 
-python (Join-Path $root "tools\generate_icon.py")
+    if (-not (Test-Path -LiteralPath (Join-Path $distApp "MiniBrowser.exe"))) {
+        throw "Application executable was not created: $distApp"
+    }
+    if (-not $SkipRemoteRuntime -and -not (Test-Path -LiteralPath (Join-Path $distApp "runtime\chrome-win64\chrome.exe"))) {
+        throw "The bundled Chrome runtime is missing: $distApp\runtime"
+    }
 
-python -m PyInstaller --noconfirm (Join-Path $root "MiniBrowser.spec")
-
-if (-not (Test-Path -LiteralPath (Join-Path $distApp "MiniBrowser.exe"))) {
-    throw "PyInstaller output was not found: $distApp"
+    Compress-Archive -Path (Join-Path $distApp "*") -DestinationPath $portable -Force
+    & $ISCC /Qp "/DMyAppId=$MyAppId" "/DMyAppName=$MyAppName" `
+        "/DMyOutputBaseFilename=$MyOutputBaseFilename" "/DMyAppVersion=$appVersion" `
+        (Join-Path $root "installer\MiniBrowser.iss")
+    if ($LASTEXITCODE -ne 0) { throw "Installer build failed." }
+    if (-not (Test-Path -LiteralPath $setup)) { throw "Installer was not created: $setup" }
+    Get-FileHash -Algorithm SHA256 -LiteralPath $setup, $portable
 }
-
-Remove-Item -LiteralPath $payload -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $installerWork -Recurse -Force -ErrorAction SilentlyContinue
-
-Compress-Archive -Path (Join-Path $distApp "*") -DestinationPath $payload -Force
-
-python -m PyInstaller `
-    --noconfirm `
-    --onefile `
-    --windowed `
-    --name MiniBrowserSetup `
-    --distpath (Join-Path $root "dist") `
-    --workpath $installerWork `
-    --specpath (Join-Path $root "installer") `
-    --icon $icon `
-    --add-data "$payload;." `
-    $installerScript
-
-if (-not (Test-Path -LiteralPath $setup)) {
-    throw "Installer was not created: $setup"
+finally {
+    $env:PATH = $oldPath
+    Pop-Location
 }
-
-Write-Host "Installer created: $setup"
