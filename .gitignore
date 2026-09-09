@@ -6,6 +6,7 @@ venv/
 
 build/
 dist/
+runtime/
 *.spec.bak
 
 installer/MiniBrowser-payload.zip

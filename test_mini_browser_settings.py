@@ -8,6 +8,30 @@ import mini_browser
 
 
 class SettingsTests(unittest.TestCase):
+    def test_invalid_types_and_encoding_use_defaults(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "settings.json")
+            for content in (b'{"home_page": null, "download_dir": 42}', b'\xff\xfeBAD'):
+                with open(path, "wb") as handle:
+                    handle.write(content)
+                self.assertEqual(mini_browser.load_settings(path), mini_browser.default_settings())
+
+    def test_failed_atomic_save_preserves_previous_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "settings.json")
+            mini_browser.save_settings({"home_page": "https://example.org/"}, path)
+            with open(path, "rb") as handle:
+                original = handle.read()
+            with patch.object(mini_browser.os, "replace", side_effect=PermissionError("locked")):
+                with self.assertRaises(PermissionError):
+                    mini_browser.save_settings({"home_page": "https://example.net/"}, path)
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), original)
+            self.assertEqual(os.listdir(folder), ["settings.json"])
+
+    def test_no_command_line_url_allows_saved_homepage(self):
+        self.assertIsNone(mini_browser.get_initial_url(["MiniBrowser.exe"]))
+
     def test_load_settings_uses_defaults_when_file_is_missing(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = os.path.join(temp_dir, "settings.json")
@@ -164,11 +188,23 @@ class FailingDownload:
     def setDownloadFileName(self, filename):
         self.filename = filename
 
+    def downloadFileName(self):
+        return "ClaudeSetup.exe"
+
     def accept(self):
         raise RuntimeError("download request was deleted before it could be accepted")
 
 
 class DownloadTests(unittest.TestCase):
+    def test_popup_download_uses_requesting_page(self):
+        from unittest.mock import Mock
+        browser = mini_browser.MiniBrowser.__new__(mini_browser.MiniBrowser)
+        browser.current_browser = Mock(side_effect=AssertionError("Wrong tab"))
+        page = Mock()
+        url = mini_browser.QUrl("https://example.com/archive.zip")
+        browser.open_download_url(url, page)
+        page.download.assert_called_once_with(url)
+
     def test_claude_desktop_redirect_url_is_treated_as_download(self):
         url = mini_browser.QUrl(
             "https://claude.ai/api/desktop/win32/x64/setup/latest/redirect"

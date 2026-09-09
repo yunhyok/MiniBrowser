@@ -1,10 +1,11 @@
 import json
 import os
 import sys
+import tempfile
 import urllib.parse
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
-from PyQt6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -19,6 +20,7 @@ from PyQt6.QtWidgets import (
     QTabWidget,
     QTextEdit,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -53,7 +55,7 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -97,7 +99,7 @@ QToolBar QToolButton {
     background: transparent;
     border: none;
     border-radius: 6px;
-    padding: 4px 8px;
+    padding: 6px;
     color: #1a1d21;
 }
 
@@ -107,6 +109,25 @@ QToolBar QToolButton:hover {
 
 QToolBar QToolButton:pressed {
     background-color: #dde3ee;
+}
+
+QToolButton:focus {
+    border: 1px solid #4d88ff;
+}
+
+QToolButton#NewTabButton {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    margin: 2px 6px;
+}
+
+QToolButton#NewTabButton:hover {
+    background: #e0e6f0;
+}
+
+QToolButton#NewTabButton:focus {
+    border: 1px solid #4d88ff;
 }
 
 QLineEdit {
@@ -139,7 +160,8 @@ QTabBar::tab {
     margin-right: 2px;
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;
-    min-width: 120px;
+    min-width: 80px;
+    max-width: 220px;
 }
 
 QTabBar::tab:hover {
@@ -220,6 +242,25 @@ def resource_path(*parts):
     return os.path.join(base_dir, *parts)
 
 
+def toolbar_icon(glyph, fallback):
+    """Use Windows' matching monochrome symbols, with a Qt fallback elsewhere."""
+    families = QFontDatabase.families()
+    family = next((name for name in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if name in families), None)
+    if family is None:
+        return QApplication.style().standardIcon(fallback)
+    pixmap = QPixmap(60, 60)
+    pixmap.setDevicePixelRatio(3)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    font = QFont(family)
+    font.setPixelSize(18)
+    painter.setFont(font)
+    painter.setPen(QColor("#374151"))
+    painter.drawText(0, 0, 20, 20, Qt.AlignmentFlag.AlignCenter, glyph)
+    painter.end()
+    return QIcon(pixmap)
+
+
 def default_settings():
     return {
         "home_page": START_URL,
@@ -232,12 +273,14 @@ def load_settings(path=SETTINGS_FILE):
     try:
         with open(path, "r", encoding="utf-8") as handle:
             loaded = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return settings
 
     if isinstance(loaded, dict):
-        home_page = str(loaded.get("home_page", "")).strip()
-        download_dir = str(loaded.get("download_dir", "")).strip()
+        home_page = loaded.get("home_page", "")
+        download_dir = loaded.get("download_dir", "")
+        home_page = home_page.strip() if isinstance(home_page, str) and "\0" not in home_page else ""
+        download_dir = download_dir.strip() if isinstance(download_dir, str) and "\0" not in download_dir else ""
         if home_page:
             settings["home_page"] = normalize_url(home_page)
         if download_dir:
@@ -247,11 +290,19 @@ def load_settings(path=SETTINGS_FILE):
 
 
 def save_settings(settings, path=SETTINGS_FILE):
+    path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     clean_settings = default_settings()
     clean_settings.update(settings or {})
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(clean_settings, handle, indent=2)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(path), delete=False) as handle:
+            temp_path = handle.name
+            json.dump(clean_settings, handle, indent=2)
+        os.replace(temp_path, path)
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.unlink(temp_path)
 
 
 def looks_like_search_query(text):
@@ -285,7 +336,7 @@ def get_initial_url(argv):
             continue
         return normalize_url(arg)
 
-    return START_URL
+    return None
 
 
 class UrlLineEdit(QLineEdit):
@@ -314,25 +365,22 @@ class TabBar(QTabBar):
 
 
 class DownloadPage(QWebEnginePage):
-    def __init__(self, browser_window, profile=None):
+    def __init__(self, browser_window, profile=None, parent=None):
         if profile is None:
             profile = QWebEngineProfile.defaultProfile()
-        super().__init__(profile, browser_window)
+        super().__init__(profile, parent or browser_window)
         self.browser_window = browser_window
 
     def createWindow(self, window_type):
         return self.browser_window.create_popup_page()
 
     def acceptNavigationRequest(self, url, nav_type, is_main_frame):
-        if self.browser_window.open_external_scheme(url):
+        user_initiated = is_main_frame and nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked
+        if self.browser_window.open_external_scheme(url, user_initiated):
             return False
 
-        if self.browser_window.allow_download_navigation:
-            self.browser_window.allow_download_navigation = False
-            return True
-
         if is_main_frame and self.browser_window.looks_like_download(url):
-            self.browser_window.open_download_url(url)
+            self.browser_window.open_download_url(url, self)
             return False
 
         return super().acceptNavigationRequest(url, nav_type, is_main_frame)
@@ -348,14 +396,15 @@ class BrowserView(QWebEngineView):
         menu.addSeparator()
 
         source_action = menu.addAction("View Page Source")
-        source_action.triggered.connect(self.browser_window.show_page_source)
+        source_action.triggered.connect(lambda: self.page().toHtml(self.browser_window.open_source_window))
 
         menu.exec(event.globalPos())
+        menu.deleteLater()
 
 
 class SourceWindow(QWidget):
     def __init__(self, html, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle("Page Source")
         self.resize(1000, 700)
@@ -380,10 +429,11 @@ class PopupWindow(QMainWindow):
         self.browser = BrowserView(browser_window, self)
         self.setCentralWidget(self.browser)
 
-        page = DownloadPage(browser_window, profile)
+        page = DownloadPage(browser_window, profile, self.browser)
         self.browser.setPage(page)
         browser_window.configure_settings(self.browser.settings())
         page.linkHovered.connect(browser_window.handle_link_hovered)
+        page.windowCloseRequested.connect(self.close)
 
         self.browser.urlChanged.connect(self.update_title)
 
@@ -393,7 +443,7 @@ class PopupWindow(QMainWindow):
 
 
 class MiniBrowser(QMainWindow):
-    def __init__(self, initial_url=START_URL):
+    def __init__(self, initial_url=None):
         super().__init__()
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(QIcon(resource_path(*APP_ICON_RELATIVE_PATH)))
@@ -401,7 +451,6 @@ class MiniBrowser(QMainWindow):
         self.source_windows = []
         self.popup_windows = []
         self.active_downloads = []
-        self.allow_download_navigation = False
         self.settings_data = load_settings()
         self.home_page = self.settings_data["home_page"]
         self.download_dir = self.settings_data["download_dir"]
@@ -419,7 +468,7 @@ class MiniBrowser(QMainWindow):
         os.makedirs(PROFILE_DIR, exist_ok=True)
         os.makedirs(CACHE_DIR, exist_ok=True)
 
-        profile = QWebEngineProfile.defaultProfile()
+        profile = QWebEngineProfile(APP_NAME, self)
         profile.setPersistentStoragePath(PROFILE_DIR)
         profile.setCachePath(CACHE_DIR)
         profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
@@ -431,6 +480,7 @@ class MiniBrowser(QMainWindow):
         )
         profile.downloadRequested.connect(self.handle_download)
         self.profile = profile
+        QApplication.instance().aboutToQuit.connect(self.shutdown_profile)
 
         self.tabs = QTabWidget()
         self.tabs.setTabBar(TabBar(self.close_tab, self.tabs))
@@ -463,37 +513,44 @@ class MiniBrowser(QMainWindow):
         self.create_menus()
         self.create_tab(normalize_url(initial_url or self.home_page))
 
-    def create_actions(self):
-        style = self.style()
+    def shutdown_profile(self):
+        # Pages must be destroyed before their disk profile is flushed on exit.
+        from PyQt6 import sip
+        for page in self.findChildren(QWebEnginePage):
+            sip.delete(page)
+        if not sip.isdeleted(self.profile):
+            sip.delete(self.profile)
 
+    def create_actions(self):
         self.back_action = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_ArrowBack), "Back", self
+            toolbar_icon("\ue72b", QStyle.StandardPixmap.SP_ArrowBack), "Back", self
         )
         self.back_action.setShortcut(QKeySequence("Alt+Left"))
         self.back_action.setToolTip("Go back (Alt+Left)")
         self.back_action.triggered.connect(lambda: self.current_browser().back())
 
         self.forward_action = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_ArrowForward), "Forward", self
+            toolbar_icon("\ue72a", QStyle.StandardPixmap.SP_ArrowForward), "Forward", self
         )
         self.forward_action.setShortcut(QKeySequence("Alt+Right"))
         self.forward_action.setToolTip("Go forward (Alt+Right)")
         self.forward_action.triggered.connect(lambda: self.current_browser().forward())
 
-        self.reload_action = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_BrowserReload), "Reload", self
-        )
+        self.reload_icon = toolbar_icon("\ue72c", QStyle.StandardPixmap.SP_BrowserReload)
+        self.stop_icon = toolbar_icon("\ue711", QStyle.StandardPixmap.SP_BrowserStop)
+        self.reload_action = QAction(self.reload_icon, "Reload", self)
         self.reload_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
         self.reload_action.setToolTip("Reload page (F5, Ctrl+R)")
-        self.reload_action.triggered.connect(lambda: self.current_browser().reload())
+        self.reload_action.triggered.connect(self.reload_or_stop)
 
         self.home_action = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_DirHomeIcon), "Home", self
+            toolbar_icon("\ue80f", QStyle.StandardPixmap.SP_DirHomeIcon), "Home", self
         )
-        self.home_action.setToolTip("Go to home page")
+        self.home_action.setShortcut(QKeySequence("Alt+Home"))
+        self.home_action.setToolTip("Home (Alt+Home)")
         self.home_action.triggered.connect(self.navigate_home)
 
-        self.new_tab_action = QAction("+", self)
+        self.new_tab_action = QAction(toolbar_icon("\ue710", QStyle.StandardPixmap.SP_FileIcon), "New Tab", self)
         self.new_tab_action.setShortcut(QKeySequence("Ctrl+T"))
         self.new_tab_action.setToolTip("New tab (Ctrl+T)")
         self.new_tab_action.triggered.connect(lambda: self.create_tab(self.home_page))
@@ -518,6 +575,24 @@ class MiniBrowser(QMainWindow):
         self.focus_url_action.triggered.connect(self.focus_url_bar)
         self.addAction(self.focus_url_action)
 
+        self.remote_action = QAction(toolbar_icon("\ue7f4", QStyle.StandardPixmap.SP_ComputerIcon), "Chrome Remote Desktop", self)
+        self.remote_action.setShortcut(QKeySequence("Ctrl+Shift+R"))
+        self.remote_action.setToolTip("Chrome Remote Desktop · included browser (Ctrl+Shift+R)")
+        self.remote_action.triggered.connect(lambda: self.open_remote_desktop())
+        self.remote_support_action = QAction("Connect with a support code", self)
+        self.remote_support_action.triggered.connect(lambda: self.open_remote_desktop(support=True))
+
+        self.stop_action = QAction("Stop Loading", self)
+        self.stop_action.setShortcut(QKeySequence("Escape"))
+        self.stop_action.triggered.connect(lambda: self.current_browser().stop())
+        self.addAction(self.stop_action)
+
+        for shortcut, offset in (("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1)):
+            action = QAction(self)
+            action.setShortcut(QKeySequence(shortcut))
+            action.triggered.connect(lambda checked=False, step=offset: self.tabs.setCurrentIndex((self.tabs.currentIndex() + step) % self.tabs.count()))
+            self.addAction(action)
+
     def create_toolbar(self):
         navbar = QToolBar("Navigation")
         navbar.setObjectName("NavigationToolBar")
@@ -530,19 +605,33 @@ class MiniBrowser(QMainWindow):
         navbar.addAction(self.forward_action)
         navbar.addAction(self.reload_action)
         navbar.addAction(self.home_action)
-        navbar.addSeparator()
-        navbar.addAction(self.new_tab_action)
-
-        new_tab_button = navbar.widgetForAction(self.new_tab_action)
-        if new_tab_button is not None:
-            new_tab_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
 
         self.url_bar = UrlLineEdit()
         self.url_bar.setPlaceholderText("Search or enter address")
+        self.url_bar.setAccessibleName("Address or search")
         self.url_bar.setClearButtonEnabled(True)
+        self.url_bar.setMinimumWidth(120)
         self.url_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.url_bar.returnPressed.connect(self.navigate_to_url)
         navbar.addWidget(self.url_bar)
+
+        self.remote_button = QToolButton(navbar)
+        self.remote_button.setDefaultAction(self.remote_action)
+        self.remote_button.setText("Remote Desktop")
+        self.remote_button.setAccessibleName("Chrome Remote Desktop")
+        self.remote_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        navbar.addWidget(self.remote_button)
+
+        self.new_tab_button = QToolButton(self.tabs)
+        self.new_tab_button.setObjectName("NewTabButton")
+        self.new_tab_button.setDefaultAction(self.new_tab_action)
+        self.new_tab_button.setAccessibleName("New tab")
+        self.new_tab_button.setIconSize(QSize(20, 20))
+        self.new_tab_button.setFixedSize(40, 32)
+        self.tabs.setCornerWidget(self.new_tab_button, Qt.Corner.TopRightCorner)
+
+        for action in (self.back_action, self.forward_action, self.reload_action, self.home_action):
+            navbar.widgetForAction(action).setFixedSize(36, 36)
 
         self.navbar = navbar
 
@@ -559,6 +648,10 @@ class MiniBrowser(QMainWindow):
         view_menu.addSeparator()
         view_menu.addAction(self.focus_url_action)
 
+        remote_menu = self.menuBar().addMenu("Remote")
+        remote_menu.addAction(self.remote_action)
+        remote_menu.addAction(self.remote_support_action)
+
         settings_menu = self.menuBar().addMenu("Settings")
         settings_menu.addAction(self.home_action)
 
@@ -574,9 +667,19 @@ class MiniBrowser(QMainWindow):
         download_dir_action.triggered.connect(self.choose_download_folder)
         settings_menu.addAction(download_dir_action)
 
+    def open_remote_desktop(self, support=False):
+        from remote_desktop import launch_remote_desktop
+        try:
+            launch_remote_desktop(APP_DATA_DIR, support=support)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Chrome Remote Desktop", str(error))
+            return False
+        self.show_status_message("Chrome Remote Desktop opened in the included browser.", 6000)
+        return True
+
     def create_tab(self, url=None, switch=True):
         browser = BrowserView(self, self.tabs)
-        page = DownloadPage(self, self.profile)
+        page = DownloadPage(self, self.profile, browser)
         browser.setPage(page)
         self.configure_settings(browser.settings())
         page.linkHovered.connect(self.handle_link_hovered)
@@ -612,16 +715,33 @@ class MiniBrowser(QMainWindow):
                 self.progress_bar.hide()
         else:
             self.progress_bar.hide()
+        self.update_navigation_actions()
+
+    def update_navigation_actions(self):
+        browser = self.tabs.currentWidget()
+        self.back_action.setEnabled(browser is not None and browser.history().canGoBack())
+        self.forward_action.setEnabled(browser is not None and browser.history().canGoForward())
+        loading = browser is not None and bool(browser.property("is_loading"))
+        self.reload_action.setIcon(self.stop_icon if loading else self.reload_icon)
+        self.reload_action.setText("Stop" if loading else "Reload")
+        self.reload_action.setToolTip("Stop loading (Esc)" if loading else "Reload page (F5, Ctrl+R)")
+
+    def reload_or_stop(self):
+        browser = self.current_browser()
+        if browser.property("is_loading"):
+            browser.stop()
+        else:
+            browser.reload()
 
     def tab_url_changed(self, browser, url):
-        if browser is self.current_browser():
+        if browser is self.tabs.currentWidget():
             self.update_url(url)
+            self.update_navigation_actions()
 
     def tab_title_changed(self, browser, title):
         index = self.tabs.indexOf(browser)
         if index >= 0:
-            short_title = title[:30] if title else "New Tab"
-            self.tabs.setTabText(index, short_title)
+            self.tabs.setTabText(index, title or "New Tab")
             self.tabs.setTabToolTip(index, title or "New Tab")
             if browser is self.tabs.currentWidget():
                 self.update_window_title(title)
@@ -636,6 +756,7 @@ class MiniBrowser(QMainWindow):
         if browser is self.tabs.currentWidget():
             self.progress_bar.setValue(0)
             self.progress_bar.show()
+            self.update_navigation_actions()
 
     def tab_load_progress(self, browser, value):
         if browser is self.tabs.currentWidget():
@@ -646,6 +767,7 @@ class MiniBrowser(QMainWindow):
         if browser is self.tabs.currentWidget():
             self.progress_bar.hide()
             self.progress_bar.setValue(0)
+            self.update_navigation_actions()
 
     def update_window_title(self, title):
         title = (title or "").strip()
@@ -655,7 +777,7 @@ class MiniBrowser(QMainWindow):
             self.setWindowTitle(APP_DISPLAY_NAME)
 
     def close_tab(self, index):
-        if index < 0:
+        if index < 0 or index >= self.tabs.count():
             return
 
         if self.tabs.count() <= 1:
@@ -713,7 +835,20 @@ class MiniBrowser(QMainWindow):
         try:
             os.makedirs(self.download_dir, exist_ok=True)
             download.setDownloadDirectory(self.download_dir)
-            download.setDownloadFileName(filename)
+            # Qt chooses a unique name in this directory; overriding it overwrites files.
+            filename = download.downloadFileName()
+            # Requests accepted in the same event loop can precede Qt's file creation.
+            reserved = {
+                os.path.normcase(os.path.join(item.downloadDirectory(), item.downloadFileName()))
+                for item in self.active_downloads
+            }
+            stem, extension = os.path.splitext(filename)
+            number = 1
+            while os.path.normcase(os.path.join(self.download_dir, filename)) in reserved or os.path.exists(os.path.join(self.download_dir, filename)):
+                filename = f"{stem} ({number}){extension}"
+                number += 1
+            if filename != download.downloadFileName():
+                download.setDownloadFileName(filename)
 
             self.active_downloads.append(download)
             download.stateChanged.connect(
@@ -774,16 +909,22 @@ class MiniBrowser(QMainWindow):
         )
         return popup_window.browser.page()
 
-    def open_external_scheme(self, url):
+    def open_external_scheme(self, url, user_initiated=False):
         scheme = url.scheme().lower()
         if scheme and scheme not in WEB_SCHEMES:
-            QDesktopServices.openUrl(url)
+            if user_initiated and QMessageBox.question(
+                self, "Open external application?", f"Open a {scheme} link in another application?\n\n{url.toDisplayString()[:500]}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes:
+                if not QDesktopServices.openUrl(url):
+                    self.show_status_message("No application could open this link.")
             return True
 
         return False
 
-    def open_download_url(self, url):
-        self.current_browser().page().download(url)
+    def open_download_url(self, url, page=None):
+        (page or self.current_browser().page()).download(url)
 
     def looks_like_download(self, url):
         path = url.path().lower()
@@ -823,9 +964,16 @@ class MiniBrowser(QMainWindow):
         )
 
     def persist_user_settings(self):
-        self.settings_data["home_page"] = self.home_page
-        self.settings_data["download_dir"] = self.download_dir
-        save_settings(self.settings_data)
+        settings = dict(self.settings_data, home_page=self.home_page, download_dir=self.download_dir)
+        try:
+            save_settings(settings)
+        except OSError as error:
+            self.home_page = self.settings_data["home_page"]
+            self.download_dir = self.settings_data["download_dir"]
+            QMessageBox.warning(self, "Settings not saved", str(error))
+            return False
+        self.settings_data = settings
+        return True
 
     def set_current_page_as_home(self):
         current_url = self.current_browser().url().toString()
@@ -833,8 +981,8 @@ class MiniBrowser(QMainWindow):
             return
 
         self.home_page = current_url
-        self.persist_user_settings()
-        QMessageBox.information(self, "Home Page", f"Home page set to:\n{current_url}")
+        if self.persist_user_settings():
+            QMessageBox.information(self, "Home Page", f"Home page set to:\n{current_url}")
 
     def edit_home_page(self):
         text, accepted = QInputDialog.getText(
@@ -859,8 +1007,12 @@ class MiniBrowser(QMainWindow):
         if not selected:
             return
 
+        try:
+            os.makedirs(selected, exist_ok=True)
+        except OSError as error:
+            QMessageBox.warning(self, "Download folder unavailable", str(error))
+            return
         self.download_dir = selected
-        os.makedirs(self.download_dir, exist_ok=True)
         self.persist_user_settings()
 
 
