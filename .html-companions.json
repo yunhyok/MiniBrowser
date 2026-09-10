@@ -5,37 +5,37 @@
     "name": "Markdown HTML Companion",
     "version": "0.1.0"
   },
-  "generatedAt": "2026-08-11T01:59:12.991419+00:00",
+  "generatedAt": "2026-09-10T00:52:44.553204Z",
   "repository": "yunhyok/MiniBrowser",
   "baseBranch": "main",
-  "baseSha": "beace1c8394bd307559f234fed16d573090cf9d6",
-  "branch": "codex/add-html-companions-20260811",
+  "baseSha": "4588d759514b83bc84ce9d2bf8958a1baf11de00",
+  "branch": "codex/remove-bundled-chrome",
   "sourceMarkdownCount": 1,
   "generatedHtmlCount": 1,
   "documents": [
     {
       "source": "README.md",
-      "sourceBlobSha": "ab0f972407624383ccc056f242900224836c02c4",
-      "sourceSha256": "add70d471d627d82b538fc729f9eaa1f2029ec174944d759e75a622dd8c6b428",
+      "sourceBlobSha": "c1e8cd48f7e73adb8eac4d4c6683368387c019d3",
+      "sourceSha256": "c6566f21d0efdb2fc970a215525f1616506ec91b5ff3a493a6942583b9c284ef",
       "output": "README.companion.html",
-      "outputSha256": "623cc68aaca2fbb0288afada0a4538cb5ab01fda051f32e3a78176ab40db3c1e",
-      "headingCount": 5,
+      "outputSha256": "5eacd1bde4051e46ef3859e7899bb3b004fac724e2e41a0e5427cf9d9544e128",
+      "headingCount": 6,
       "visualClassification": "NONE",
       "visualTitle": "MiniBrowser build instructions",
       "diagramAdded": false,
       "evidence": [
         {
+          "lineEnd": 15,
           "lineStart": 5,
-          "lineEnd": 14,
-          "summary": "Project layout and generated output paths are listed."
+          "summary": "Installation and removal of the bundled Chrome payload."
         },
         {
-          "lineStart": 16,
-          "lineEnd": 56,
-          "summary": "Run, rebuild, and installer commands are documented."
+          "lineEnd": 69,
+          "lineStart": 17,
+          "summary": "Browser controls, source execution, build and installer validation."
         }
       ],
-      "urlCount": 6
+      "urlCount": 2
     }
   ]
 }

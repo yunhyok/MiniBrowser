@@ -28,8 +28,8 @@ function Assert-Installed {
     if ((Get-FileHash -LiteralPath $installedExe).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root "dist\MiniBrowser\MiniBrowser.exe")).Hash) {
         throw "Installed executable differs from the packaged executable."
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $installDir "runtime\chrome-win64\chrome.exe"))) {
-        throw "Included remote browser is missing."
+    if (Test-Path -LiteralPath (Join-Path $installDir "runtime")) {
+        throw "Obsolete bundled browser remains in the installation."
     }
     $registration = Get-ItemProperty -LiteralPath $registryKey
     if ($registration.DisplayVersion -ne $version -or $registration.InstallLocation.TrimEnd('\') -ne $installDir) {
@@ -49,10 +49,16 @@ $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLIC
     "/DIR=`"$installDir`"", "/GROUP=`"$validationName`"", '/TASKS=desktopicon')
 Invoke-CheckedInstaller $setup ($arguments + "/LOG=`"$validationRoot\install.log`"")
 Assert-Installed
-Write-Output "PASS: fresh install, runtime, registry, Desktop and Start Menu shortcuts"
+Write-Output "PASS: fresh install without bundled Chrome, registry, Desktop and Start Menu shortcuts"
+# Seed the exact obsolete payload layout without downloading or executing Chrome.
+$oldChrome = Join-Path $installDir "runtime\chrome-win64"
+New-Item -ItemType Directory -Path $oldChrome | Out-Null
+Set-Content -LiteralPath (Join-Path $oldChrome "chrome.exe") -Value "obsolete runtime test fixture"
+Set-Content -LiteralPath (Join-Path $oldChrome "chrome.dll") -Value "obsolete library test fixture"
+Set-Content -LiteralPath (Join-Path $installDir "runtime\manifest.json") -Value '{}'
 Invoke-CheckedInstaller $setup ($arguments + "/LOG=`"$validationRoot\upgrade.log`"")
 Assert-Installed
-Write-Output "PASS: upgrade with stable install identity"
+Write-Output "PASS: upgrade removed obsolete Chrome payload with stable install identity"
 
 $uninstaller = Join-Path $installDir "unins000.exe"
 if ($KeepInstalled) {

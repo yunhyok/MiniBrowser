@@ -55,7 +55,7 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -575,13 +575,6 @@ class MiniBrowser(QMainWindow):
         self.focus_url_action.triggered.connect(self.focus_url_bar)
         self.addAction(self.focus_url_action)
 
-        self.remote_action = QAction(toolbar_icon("\ue7f4", QStyle.StandardPixmap.SP_ComputerIcon), "Chrome Remote Desktop", self)
-        self.remote_action.setShortcut(QKeySequence("Ctrl+Shift+R"))
-        self.remote_action.setToolTip("Chrome Remote Desktop · included browser (Ctrl+Shift+R)")
-        self.remote_action.triggered.connect(lambda: self.open_remote_desktop())
-        self.remote_support_action = QAction("Connect with a support code", self)
-        self.remote_support_action.triggered.connect(lambda: self.open_remote_desktop(support=True))
-
         self.stop_action = QAction("Stop Loading", self)
         self.stop_action.setShortcut(QKeySequence("Escape"))
         self.stop_action.triggered.connect(lambda: self.current_browser().stop())
@@ -615,13 +608,6 @@ class MiniBrowser(QMainWindow):
         self.url_bar.returnPressed.connect(self.navigate_to_url)
         navbar.addWidget(self.url_bar)
 
-        self.remote_button = QToolButton(navbar)
-        self.remote_button.setDefaultAction(self.remote_action)
-        self.remote_button.setText("Remote Desktop")
-        self.remote_button.setAccessibleName("Chrome Remote Desktop")
-        self.remote_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        navbar.addWidget(self.remote_button)
-
         self.new_tab_button = QToolButton(self.tabs)
         self.new_tab_button.setObjectName("NewTabButton")
         self.new_tab_button.setDefaultAction(self.new_tab_action)
@@ -648,10 +634,6 @@ class MiniBrowser(QMainWindow):
         view_menu.addSeparator()
         view_menu.addAction(self.focus_url_action)
 
-        remote_menu = self.menuBar().addMenu("Remote")
-        remote_menu.addAction(self.remote_action)
-        remote_menu.addAction(self.remote_support_action)
-
         settings_menu = self.menuBar().addMenu("Settings")
         settings_menu.addAction(self.home_action)
 
@@ -666,16 +648,6 @@ class MiniBrowser(QMainWindow):
         download_dir_action = QAction("Download Folder...", self)
         download_dir_action.triggered.connect(self.choose_download_folder)
         settings_menu.addAction(download_dir_action)
-
-    def open_remote_desktop(self, support=False):
-        from remote_desktop import launch_remote_desktop
-        try:
-            launch_remote_desktop(APP_DATA_DIR, support=support)
-        except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Chrome Remote Desktop", str(error))
-            return False
-        self.show_status_message("Chrome Remote Desktop opened in the included browser.", 6000)
-        return True
 
     def create_tab(self, url=None, switch=True):
         browser = BrowserView(self, self.tabs)
@@ -772,7 +744,7 @@ class MiniBrowser(QMainWindow):
     def update_window_title(self, title):
         title = (title or "").strip()
         if title:
-            self.setWindowTitle(f"{title} — {APP_NAME}")
+            self.setWindowTitle(f"{title} — {APP_DISPLAY_NAME}")
         else:
             self.setWindowTitle(APP_DISPLAY_NAME)
 

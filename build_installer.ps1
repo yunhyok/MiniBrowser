@@ -4,7 +4,6 @@ param(
     [string]$MyAppId = "MiniBrowser",
     [string]$MyAppName = "MiniBrowser",
     [string]$MyOutputBaseFilename = "MiniBrowserSetup",
-    [switch]$SkipRemoteRuntime,
     [switch]$SkipAppBuild
 )
 $ErrorActionPreference = "Stop"
@@ -32,22 +31,15 @@ try {
     # Keep foreign Qt/Poppler DLLs out of the frozen application.
     $env:PATH = "$(Split-Path -Parent $Python);$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
     if (-not $SkipAppBuild) {
-        if (-not $SkipRemoteRuntime) {
-            & $Python (Join-Path $root "tools\prepare_remote_runtime.py")
-            if ($LASTEXITCODE -ne 0) { throw "Remote browser preparation failed." }
-        }
         & $Python -m PyInstaller --noconfirm --clean (Join-Path $root "MiniBrowser.spec")
         if ($LASTEXITCODE -ne 0) { throw "Application build failed." }
-        if (-not $SkipRemoteRuntime) {
-            Copy-Item -LiteralPath (Join-Path $root "runtime") -Destination (Join-Path $distApp "runtime") -Recurse
-        }
     }
 
     if (-not (Test-Path -LiteralPath (Join-Path $distApp "MiniBrowser.exe"))) {
         throw "Application executable was not created: $distApp"
     }
-    if (-not $SkipRemoteRuntime -and -not (Test-Path -LiteralPath (Join-Path $distApp "runtime\chrome-win64\chrome.exe"))) {
-        throw "The bundled Chrome runtime is missing: $distApp\runtime"
+    if (Test-Path -LiteralPath (Join-Path $distApp "runtime")) {
+        throw "The app contains an obsolete bundled browser. Rebuild without -SkipAppBuild."
     }
 
     Compress-Archive -Path (Join-Path $distApp "*") -DestinationPath $portable -Force

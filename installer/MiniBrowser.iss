@@ -43,6 +43,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\dist\MiniBrowser\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\runtime\chrome-win64"
+Type: files; Name: "{app}\runtime\manifest.json"
+Type: dirifempty; Name: "{app}\runtime"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\MiniBrowser.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\MiniBrowser.exe"; WorkingDir: "{app}"; Tasks: desktopicon
