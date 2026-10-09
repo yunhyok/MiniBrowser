@@ -19,7 +19,7 @@ from browser_instance import BrowserInstance
 role, folder, value = sys.argv[1:]
 app = QCoreApplication(['launch probe'])
 instance = BrowserInstance(folder, app)
-if role == 'raw':
+if role in {'raw', 'delayed'}:
     socket = QLocalSocket()
     socket.connectToServer(instance.name)
     assert socket.waitForConnected(2000)
@@ -28,8 +28,19 @@ if role == 'raw':
     socket.write(payload[:middle]); socket.flush()
     time.sleep(0.05)
     socket.write(payload[middle:]); socket.flush()
-    socket.waitForReadyRead(2000)
-    print(bytes(socket.readAll()).decode(), flush=True)
+    if role == 'delayed':
+        socket.waitForDisconnected(250)
+        assert socket.state() == QLocalSocket.LocalSocketState.ConnectedState, 'Server closed before client consumed ACK'
+    reply = bytearray()
+    deadline = time.monotonic() + 2
+    while b'\n' not in reply and time.monotonic() < deadline:
+        if not socket.bytesAvailable():
+            socket.waitForReadyRead(100)
+        if socket.bytesAvailable():
+            reply.extend(bytes(socket.readAll()))
+        if socket.state() == QLocalSocket.LocalSocketState.UnconnectedState:
+            break
+    print(reply.decode(), flush=True)
 else:
     primary = instance.start_or_forward(value or None)
     print('PRIMARY' if primary else 'FORWARDED', flush=True)
@@ -49,10 +60,16 @@ instance.close()
 
 class BrowserInstanceTests(unittest.TestCase):
     def start(self, role, folder, value=""):
-        return subprocess.Popen(
+        process = subprocess.Popen(
             [sys.executable, "-c", PROBE, role, folder, value],
             cwd=Path(__file__).parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
+        def cleanup():
+            if process.poll() is None:
+                process.terminate()
+            process.communicate(timeout=5)
+        self.addCleanup(cleanup)
+        return process
 
     def finish(self, process):
         stdout, stderr = process.communicate(timeout=15)
@@ -98,6 +115,18 @@ class BrowserInstanceTests(unittest.TestCase):
             self.assertCountEqual(results, ["PRIMARY", "FORWARDED"])
             received = [json.loads(line) for line in (Path(folder)/"received.jsonl").read_text().splitlines()]
             self.assertCountEqual(received, urls)
+
+    def test_ack_survives_delayed_client_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            owner = self.start("server", folder)
+            try:
+                self.wait_ready(owner, folder)
+                url = "https://example.org/callback?state=delayed"
+                payload = (json.dumps(url) + "\n").encode()
+                self.assertEqual(self.finish(self.start("delayed", folder, payload.hex())).strip(), "OK")
+            finally:
+                owner.terminate()
+                owner.communicate(timeout=5)
 
     def test_launch_validation(self):
         for value in (None, [], {}, 1, "javascript:alert(1)", "data:text/html,hi", "https://", "https://example.org/\x00", "x" * 32769):

@@ -114,7 +114,7 @@ class BrowserInstance(QObject):
         self.url_received.emit(value)
         socket.write(b"OK\n")
         socket.flush()
-        socket.disconnectFromServer()
+        # Windows can discard unread pipe data; the client closes after reading the ACK.
 
     def close(self):
         self.server.close()
