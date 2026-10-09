@@ -1,5 +1,5 @@
-<!-- source=README.md; source-sha256=c6566f21d0efdb2fc970a215525f1616506ec91b5ff3a493a6942583b9c284ef -->
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="source" content="README.md"><meta name="source-sha256" content="c6566f21d0efdb2fc970a215525f1616506ec91b5ff3a493a6942583b9c284ef"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>MiniBrowser 0.2.1</title><style>
+<!-- source=README.md; source-sha256=f37fc4273645426a22bfc3aa15ee4d9db8def5202b161ba62753fd086bd10eb9 -->
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="source" content="README.md"><meta name="source-sha256" content="f37fc4273645426a22bfc3aa15ee4d9db8def5202b161ba62753fd086bd10eb9"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>MiniBrowser 0.2.2</title><style>
     :root { color-scheme: light dark; --bg:#fff; --fg:#1f2937; --muted:#64748b; --link:#0369a1; --panel:#f1f5f9; --border:#cbd5e1; }
     @media (prefers-color-scheme: dark) { :root { --bg:#0f172a; --fg:#e2e8f0; --muted:#94a3b8; --link:#7dd3fc; --panel:#1e293b; --border:#475569; } }
     * { box-sizing:border-box; } body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.65 system-ui,sans-serif; overflow-wrap:break-word; }
@@ -14,20 +14,22 @@
     .edge-list { padding:0; margin:1rem 0 0; } .edge-list li { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:.5rem; align-items:center; padding:.35rem 0; border-bottom:1px solid var(--border); } .edge-list li > * { min-width:0; overflow-wrap:anywhere; } .edge-list small { grid-column:1/-1; color:var(--muted); } .edge-arrow { color:var(--link); text-align:center; } figcaption { margin-top:.75rem; color:var(--muted); } li:has(> input[type="checkbox"]) { list-style:none; }
     @media (max-width:600px) { .document-map { display:none; } .document-map-outline { display:block; } .flow-diagram, .node-grid { grid-template-columns:1fr; } .edge-list li { grid-template-columns:1fr; } }
     @media print { body { color:#000; background:#fff; } header, footer { border-color:#888; } a { color:#000; text-decoration:none; } .skip-link, .toc { display:none; } }
-  </style></head><body><main id="content"><h1 id="minibrowser-0.2.1">MiniBrowser 0.2.1</h1>
+  </style></head><body><main id="content"><h1 id="minibrowser-0.2.2">MiniBrowser 0.2.2</h1>
 <p>MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.</p>
 <h2 id="install-and-run">Install and run</h2>
 <p>For a normal Windows installation, run <strong>MiniBrowserSetup.exe</strong> and follow the Korean or English wizard. It installs for the current user without administrator access. The portable package works when installation is unavailable:</p>
 <ol>
-<li>Extract <strong>MiniBrowser-0.2.1-portable.zip</strong> into a new writable folder.</li>
+<li>Extract <strong>MiniBrowser-0.2.2-portable.zip</strong> into a new writable folder.</li>
 <li>Run <code>MiniBrowser.exe</code>; keep <code>_internal</code> beside it.</li>
 </ol>
-<p>Version 0.2.1 removes the bundled Chrome for Testing browser and the Chrome Remote Desktop button, menu, and shortcut. Ordinary tabs continue to use Qt WebEngine. The build no longer downloads or packages Chrome.</p>
+<p>Version 0.2.2 adds a Downloads button at the right of the address bar and places New Tab immediately after the last tab. Ordinary tabs use Qt WebEngine; Chrome is not bundled.</p>
 <p>When upgrading an installed copy, close MiniBrowser and any old remote browser windows, then run the new installer. It removes the old <code>runtime\chrome-win64</code> payload and its manifest. For portable copies, use a fresh extraction folder and remove the old application's <code>runtime</code> folder after closing it.</p>
 <h2 id="controls-and-fixes">Controls and fixes</h2>
 <ul>
 <li>Matching Windows line icons and a house-shaped Home button. The title bar includes the application name and version.</li>
-<li>New Tab in the tab strip; address field has an accessible label. Back/Forward reflect actual history; Reload switches to Stop while loading.</li>
+<li>New Tab follows the last tab as tabs open, close, or change title. On narrow windows, the tab strip scrolls while New Tab stays reachable.</li>
+<li>The Downloads button turns blue and shows the active count as soon as a download is accepted. Click it or press <code>Ctrl+J</code> for live progress, completion, cancellation, and failure details. Completed entries open their saved folder; the menu also opens the current downloads folder. Completion no longer interrupts browsing with a dialog. The menu keeps all active downloads and the last 20 finished downloads for the current session.</li>
+<li>The address field has an accessible label. Back/Forward reflect actual history; Reload switches to Stop while loading.</li>
 <li><code>Ctrl+L</code> address, <code>Ctrl+T</code> new tab, <code>Ctrl+W</code> close tab, <code>Ctrl+Tab</code> / <code>Ctrl+Shift+Tab</code> switch tabs, <code>Esc</code> stop, <code>Alt+Home</code> home.</li>
 <li>Persistent web profile and saved home page restored on startup; atomic settings saves report failures.</li>
 <li>Existing and concurrent same-name downloads are preserved. Popup pages are released on close; external application links require a user click and confirmation.</li>
@@ -61,7 +63,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements-build.txt
 <p>The installer is created at:</p>
 <pre><code class="language-text">dist\MiniBrowserSetup.exe
 </code></pre>
-<p>The same build also creates <code>dist\MiniBrowser-0.2.1-portable.zip</code> and <code>dist\MiniBrowser\MiniBrowser.exe</code>. The installer defaults to <code>%LOCALAPPDATA%\Programs\MiniBrowser</code>, offers an optional Desktop shortcut, and registers an uninstaller in Windows Installed apps. Installation and removal preserve <code>%LOCALAPPDATA%\MiniBrowser</code>, including settings, the Qt profile, and any old <code>remote-profile</code> data. That old profile is no longer used by the application.</p>
+<p>The same build also creates <code>dist\MiniBrowser-0.2.2-portable.zip</code> and <code>dist\MiniBrowser\MiniBrowser.exe</code>. The installer defaults to <code>%LOCALAPPDATA%\Programs\MiniBrowser</code>, offers an optional Desktop shortcut, and registers an uninstaller in Windows Installed apps. Installation and removal preserve <code>%LOCALAPPDATA%\MiniBrowser</code>, including settings, the Qt profile, and any old <code>remote-profile</code> data. That old profile is no longer used by the application.</p>
 <p>The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.</p>
 <p><code>-SkipAppBuild</code> can reuse a previously built application. Packaging rejects an old output folder containing <code>runtime</code>; rebuild normally to create a clean package.</p>
 </main></body></html>

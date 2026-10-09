@@ -9,9 +9,11 @@ from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase,
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QHBoxLayout,
     QInputDialog,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QSizePolicy,
@@ -55,7 +57,7 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -109,6 +111,11 @@ QToolBar QToolButton:hover {
 
 QToolBar QToolButton:pressed {
     background-color: #dde3ee;
+}
+
+QToolButton#DownloadsButton[busy="true"] {
+    background-color: #dbeafe;
+    color: #174ea6;
 }
 
 QToolButton:focus {
@@ -364,6 +371,15 @@ class TabBar(QTabBar):
         super().mouseReleaseEvent(event)
 
 
+class NewTabCorner(QWidget):
+    def sizeHint(self):
+        size = super().sizeHint()
+        tabs = self.parentWidget()
+        # Fill unused strip space so the button sits directly after the tabs.
+        size.setWidth(max(size.width(), tabs.width() - tabs.tabBar().sizeHint().width()))
+        return size
+
+
 class DownloadPage(QWebEnginePage):
     def __init__(self, browser_window, profile=None, parent=None):
         if profile is None:
@@ -451,6 +467,9 @@ class MiniBrowser(QMainWindow):
         self.source_windows = []
         self.popup_windows = []
         self.active_downloads = []
+        self.download_actions = {}
+        self.download_history = []
+        self.latest_download_status = ""
         self.settings_data = load_settings()
         self.home_page = self.settings_data["home_page"]
         self.download_dir = self.settings_data["download_dir"]
@@ -489,6 +508,7 @@ class MiniBrowser(QMainWindow):
         self.tabs.setMovable(True)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.tabBar().setExpanding(False)
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.tabs.currentChanged.connect(self.current_tab_changed)
 
@@ -608,13 +628,40 @@ class MiniBrowser(QMainWindow):
         self.url_bar.returnPressed.connect(self.navigate_to_url)
         navbar.addWidget(self.url_bar)
 
-        self.new_tab_button = QToolButton(self.tabs)
+        self.download_menu = QMenu(self)
+        self.download_menu.setToolTipsVisible(True)
+        self.download_heading = self.download_menu.addAction("No downloads this session")
+        self.download_heading.setEnabled(False)
+        self.download_separator = self.download_menu.addSeparator()
+        self.download_menu.addAction("Open downloads folder", lambda: self.open_download_folder(self.download_dir))
+        self.downloads_button = QToolButton(navbar)
+        self.downloads_button.setObjectName("DownloadsButton")
+        self.downloads_button.setIcon(toolbar_icon("\ue896", QStyle.StandardPixmap.SP_ArrowDown))
+        self.downloads_button.setIconSize(QSize(20, 20))
+        self.downloads_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.downloads_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.downloads_button.setMenu(self.download_menu)
+        self.downloads_button.setMinimumSize(36, 36)
+        navbar.addWidget(self.downloads_button)
+        self.downloads_action = QAction("Downloads", self)
+        self.downloads_action.setShortcut(QKeySequence("Ctrl+J"))
+        self.downloads_action.triggered.connect(self.show_downloads)
+        self.addAction(self.downloads_action)
+        self.refresh_download_button()
+
+        corner = NewTabCorner(self.tabs)
+        corner_layout = QHBoxLayout(corner)
+        corner_layout.setContentsMargins(0, 0, 0, 0)
+        corner_layout.setSpacing(0)
+        self.new_tab_button = QToolButton(corner)
         self.new_tab_button.setObjectName("NewTabButton")
         self.new_tab_button.setDefaultAction(self.new_tab_action)
         self.new_tab_button.setAccessibleName("New tab")
         self.new_tab_button.setIconSize(QSize(20, 20))
         self.new_tab_button.setFixedSize(40, 32)
-        self.tabs.setCornerWidget(self.new_tab_button, Qt.Corner.TopRightCorner)
+        corner_layout.addWidget(self.new_tab_button)
+        corner_layout.addStretch()
+        self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
 
         for action in (self.back_action, self.forward_action, self.reload_action, self.home_action):
             navbar.widgetForAction(action).setFixedSize(36, 36)
@@ -633,6 +680,7 @@ class MiniBrowser(QMainWindow):
         view_menu.addAction(self.page_source_action)
         view_menu.addSeparator()
         view_menu.addAction(self.focus_url_action)
+        view_menu.addAction(self.downloads_action)
 
         settings_menu = self.menuBar().addMenu("Settings")
         settings_menu.addAction(self.home_action)
@@ -823,14 +871,34 @@ class MiniBrowser(QMainWindow):
                 download.setDownloadFileName(filename)
 
             self.active_downloads.append(download)
+            action = QAction(self.download_menu)
+            path = os.path.join(download.downloadDirectory(), filename)
+            action.setData(path)
+            action.triggered.connect(lambda checked=False, folder=os.path.dirname(path): self.open_download_folder(folder))
+            self.download_actions[download] = action
+            self.download_history.insert(0, action)
+            self.download_menu.insertAction(self.download_menu.actions()[1], action)
             download.stateChanged.connect(
                 lambda state, active_download=download: self.download_state_changed(
                     state, active_download
                 )
             )
+            download.receivedBytesChanged.connect(lambda: self.update_download(download))
+            download.totalBytesChanged.connect(lambda: self.update_download(download))
+            self.update_download(download)
             download.accept()
         except Exception as error:
+            action = self.download_actions.get(download)
+            if action is not None:
+                action.setText(f"{filename.replace('&', '&&')} — Failed to start")
+                action.setToolTip(str(error))
+                action.setEnabled(False)
             self.forget_download(download)
+            try:
+                download.cancel()
+                download.deleteLater()
+            except RuntimeError:
+                pass
             QMessageBox.warning(
                 self,
                 "Download failed",
@@ -843,31 +911,78 @@ class MiniBrowser(QMainWindow):
 
     def download_state_changed(self, state, download):
         try:
-            if state == QWebEngineDownloadRequest.DownloadState.DownloadCompleted:
-                QMessageBox.information(
-                    self,
-                    "Download complete",
-                    f"Saved to:\n{download.downloadDirectory()}\\{download.downloadFileName()}",
-                )
+            self.update_download(download)
+            if state in (
+                QWebEngineDownloadRequest.DownloadState.DownloadCompleted,
+                QWebEngineDownloadRequest.DownloadState.DownloadInterrupted,
+                QWebEngineDownloadRequest.DownloadState.DownloadCancelled,
+            ):
                 self.forget_download(download)
-
-            elif state == QWebEngineDownloadRequest.DownloadState.DownloadInterrupted:
-                QMessageBox.warning(
-                    self,
-                    "Download failed",
-                    download.interruptReasonString() or "The download was interrupted.",
-                )
-                self.forget_download(download)
-
-            elif state == QWebEngineDownloadRequest.DownloadState.DownloadCancelled:
-                self.forget_download(download)
-
+                download.deleteLater()
         except RuntimeError:
             self.forget_download(download)
+
+    def update_download(self, download):
+        action = self.download_actions.get(download)
+        if action is None:
+            return
+        state = download.state()
+        states = QWebEngineDownloadRequest.DownloadState
+        if state == states.DownloadCompleted:
+            status = "Complete — click to open folder"
+        elif state == states.DownloadInterrupted:
+            status = f"Failed: {download.interruptReasonString()}"
+        elif state == states.DownloadCancelled:
+            status = "Cancelled"
+        else:
+            received, total = download.receivedBytes(), download.totalBytes()
+            status = f"Downloading {received / 1048576:.1f} MB"
+            if total > 0:
+                status += f" / {total / 1048576:.1f} MB ({min(100, received * 100 // total)}%)"
+        filename = download.downloadFileName()
+        short_name = self.fontMetrics().elidedText(filename, Qt.TextElideMode.ElideMiddle, 280)
+        action.setText(f"{short_name} — {status}".replace("&", "&&"))
+        action.setToolTip(f"{action.data()}\n{status}")
+        action.setEnabled(state == states.DownloadCompleted)
+        self.refresh_download_button(f"{filename} — {status}")
+        if state in (states.DownloadCompleted, states.DownloadInterrupted, states.DownloadCancelled):
+            self.show_status_message(f"{filename} — {status}", 6000)
+
+    def refresh_download_button(self, latest=""):
+        if latest:
+            self.latest_download_status = latest
+        count = len(self.active_downloads)
+        label = f"Downloads (Ctrl+J) — {count} in progress" if count else "Downloads (Ctrl+J)"
+        self.downloads_button.setText(str(count) if count else "")
+        self.downloads_button.setAccessibleName(label)
+        self.downloads_button.setToolTip(f"{label}\n{self.latest_download_status}" if self.latest_download_status else label)
+        busy = bool(count)
+        if self.downloads_button.property("busy") != busy:
+            self.downloads_button.setProperty("busy", busy)
+            self.downloads_button.style().unpolish(self.downloads_button)
+            self.downloads_button.style().polish(self.downloads_button)
+        self.download_heading.setText("Recent downloads (this session)" if self.download_history else "No downloads this session")
+
+    def show_downloads(self):
+        position = self.downloads_button.mapToGlobal(self.downloads_button.rect().bottomRight())
+        position.setX(position.x() - self.download_menu.sizeHint().width())
+        self.download_menu.popup(position)
+
+    def open_download_folder(self, folder):
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
+            self.show_status_message("The download folder could not be opened.", 6000)
 
     def forget_download(self, download):
         if download in self.active_downloads:
             self.active_downloads.remove(download)
+        self.download_actions.pop(download, None)
+        # Keep all running downloads and the latest 20 finished entries in memory.
+        finished = [action for action in self.download_history if action not in self.download_actions.values()]
+        for action in finished[20:]:
+            self.download_history.remove(action)
+            self.download_menu.removeAction(action)
+            action.deleteLater()
+        self.refresh_download_button()
 
     def create_popup_page(self):
         popup_window = PopupWindow(self, self.profile)
