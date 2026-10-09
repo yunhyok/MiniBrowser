@@ -6,16 +6,59 @@ $validationName = "MiniBrowser.Validation.$([guid]::NewGuid().ToString('N'))"
 $validationRoot = Join-Path ([IO.Path]::GetTempPath()) $validationName
 $installDir = Join-Path $validationRoot "Install"
 $registryKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${validationName}_is1"
+$browserKey = "HKCU:\Software\Clients\StartMenuInternet\$validationName"
+$capabilitiesPath = "Software\Clients\StartMenuInternet\$validationName\Capabilities"
+$registeredAppsKey = "HKCU:\Software\RegisteredApplications"
+$progIdKeys = @("HKCU:\Software\Classes\$validationName.URL", "HKCU:\Software\Classes\$validationName.HTML")
 $shell = New-Object -ComObject WScript.Shell
 $desktopLink = Join-Path ($shell.SpecialFolders.Item('Desktop')) "$validationName.lnk"
 $startMenuDir = Join-Path ($shell.SpecialFolders.Item('Programs')) $validationName
 $versionMatch = Select-String -LiteralPath (Join-Path $root "mini_browser.py") -Pattern '^APP_VERSION = "([^"]+)"$'
 $version = $versionMatch.Matches.Groups[1].Value
 if (-not $version) { throw "Could not read APP_VERSION." }
-foreach ($path in @($validationRoot, $registryKey, $desktopLink, $startMenuDir)) {
+foreach ($path in @($validationRoot, $registryKey, $desktopLink, $startMenuDir, $browserKey) + $progIdKeys) {
     if (Test-Path -LiteralPath $path) { throw "Validation target already exists: $path" }
 }
+if ((Test-Path -LiteralPath $registeredAppsKey) -and (Get-Item -LiteralPath $registeredAppsKey).GetValueNames().Contains($validationName)) {
+    throw "Validation RegisteredApplications value already exists."
+}
 New-Item -ItemType Directory -Path $validationRoot | Out-Null
+
+function Get-DefaultChoices {
+    $paths = @(
+        'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice',
+        'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice',
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.htm\UserChoice',
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.html\UserChoice'
+    )
+    $snapshot = foreach ($path in $paths) {
+        $exists = Test-Path -LiteralPath $path
+        $values = if ($exists) {
+            $key = Get-Item -LiteralPath $path
+            foreach ($name in ($key.GetValueNames() | Sort-Object)) {
+                [ordered]@{ Name = $name; Kind = $key.GetValueKind($name).ToString(); Value = $key.GetValue($name) }
+            }
+        }
+        [ordered]@{ Path = $path; Exists = $exists; Values = @($values) }
+    }
+    ConvertTo-Json -InputObject @($snapshot) -Depth 5 -Compress
+}
+
+$defaultChoicesBefore = Get-DefaultChoices
+
+function Assert-DefaultChoices {
+    if ((Get-DefaultChoices) -cne $defaultChoicesBefore) {
+        throw "Installer changed HTTP, HTTPS or HTML UserChoice defaults. Logs: $validationRoot"
+    }
+}
+
+function Assert-RegistryValue($Path, $Name, $Expected) {
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Missing registration key: $Path" }
+    $key = Get-Item -LiteralPath $Path
+    if (-not $key.GetValueNames().Contains($Name) -or $key.GetValue($Name) -cne $Expected -or $key.GetValueKind($Name).ToString() -ne 'String') {
+        throw "Incorrect registry value: $Path [$Name]"
+    }
+}
 
 function Invoke-CheckedInstaller($Executable, $Arguments) {
     $process = Start-Process -FilePath $Executable -ArgumentList $Arguments -WindowStyle Hidden -PassThru
@@ -39,6 +82,28 @@ function Assert-Installed {
         if (-not (Test-Path -LiteralPath $link)) { throw "Missing shortcut: $link" }
         if ($shell.CreateShortcut($link).TargetPath -ne $installedExe) { throw "Wrong shortcut target: $link" }
     }
+    Assert-RegistryValue $registeredAppsKey $validationName $capabilitiesPath
+    Assert-RegistryValue $browserKey '' $validationName
+    Assert-RegistryValue "$browserKey\shell\open\command" '' ('"{0}"' -f $installedExe)
+    Assert-RegistryValue "$browserKey\DefaultIcon" '' ('"{0}",0' -f $installedExe)
+    Assert-RegistryValue "$browserKey\Capabilities" 'ApplicationName' $validationName
+    Assert-RegistryValue "$browserKey\Capabilities" 'ApplicationDescription' "Browse HTTP and HTTPS websites and open HTML files with $validationName."
+    Assert-RegistryValue "$browserKey\Capabilities" 'ApplicationIcon' ('"{0}",0' -f $installedExe)
+    foreach ($scheme in @('http', 'https')) {
+        Assert-RegistryValue "$browserKey\Capabilities\URLAssociations" $scheme "$validationName.URL"
+    }
+    foreach ($extension in @('.htm', '.html')) {
+        Assert-RegistryValue "$browserKey\Capabilities\FileAssociations" $extension "$validationName.HTML"
+    }
+    Assert-RegistryValue $progIdKeys[0] '' "$validationName URL"
+    Assert-RegistryValue $progIdKeys[0] 'URL Protocol' ''
+    Assert-RegistryValue "$($progIdKeys[0])\shell\open\command" '' ('"{0}" --open-url "%1"' -f $installedExe)
+    Assert-RegistryValue $progIdKeys[1] '' "$validationName HTML Document"
+    Assert-RegistryValue "$($progIdKeys[1])\shell\open\command" '' ('"{0}" --open-file "%1"' -f $installedExe)
+    foreach ($progIdKey in $progIdKeys) {
+        Assert-RegistryValue "$progIdKey\DefaultIcon" '' ('"{0}",0' -f $installedExe)
+    }
+    Assert-DefaultChoices
 }
 
 & $ISCC /Qp "/O$validationRoot" "/DMyAppId=$validationName" "/DMyAppName=$validationName" `
@@ -49,7 +114,7 @@ $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLIC
     "/DIR=`"$installDir`"", "/GROUP=`"$validationName`"", '/TASKS=desktopicon')
 Invoke-CheckedInstaller $setup ($arguments + "/LOG=`"$validationRoot\install.log`"")
 Assert-Installed
-Write-Output "PASS: fresh install without bundled Chrome, registry, Desktop and Start Menu shortcuts"
+Write-Output "PASS: fresh install, browser capabilities and quoted handlers, unchanged UserChoice, shortcuts"
 # Seed the exact obsolete payload layout without downloading or executing Chrome.
 $oldChrome = Join-Path $installDir "runtime\chrome-win64"
 New-Item -ItemType Directory -Path $oldChrome | Out-Null
@@ -58,7 +123,7 @@ Set-Content -LiteralPath (Join-Path $oldChrome "chrome.dll") -Value "obsolete li
 Set-Content -LiteralPath (Join-Path $installDir "runtime\manifest.json") -Value '{}'
 Invoke-CheckedInstaller $setup ($arguments + "/LOG=`"$validationRoot\upgrade.log`"")
 Assert-Installed
-Write-Output "PASS: upgrade removed obsolete Chrome payload with stable install identity"
+Write-Output "PASS: upgrade removed obsolete Chrome payload, retained browser registration and UserChoice"
 
 $uninstaller = Join-Path $installDir "unins000.exe"
 if ($KeepInstalled) {
@@ -68,9 +133,13 @@ if ($KeepInstalled) {
     Invoke-CheckedInstaller $uninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$validationRoot\uninstall.log`"")
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     while ((Test-Path -LiteralPath $installDir) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    foreach ($path in @($installDir, $registryKey, $desktopLink, $startMenuDir)) {
+    foreach ($path in @($installDir, $registryKey, $desktopLink, $startMenuDir, $browserKey) + $progIdKeys) {
         if (Test-Path -LiteralPath $path) { throw "Uninstall left a registered component: $path" }
     }
-    Write-Output "PASS: uninstall removed application, registration and shortcuts"
+    if ((Test-Path -LiteralPath $registeredAppsKey) -and (Get-Item -LiteralPath $registeredAppsKey).GetValueNames().Contains($validationName)) {
+        throw "Uninstall left the RegisteredApplications value."
+    }
+    Assert-DefaultChoices
+    Write-Output "PASS: uninstall removed application, owned browser registration and shortcuts; UserChoice unchanged"
 }
 Write-Output "Installer logs retained: $validationRoot"

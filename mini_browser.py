@@ -34,6 +34,8 @@ from PyQt6.QtWebEngineCore import (
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
+from browser_instance import BrowserInstance, valid_launch_url
+
 
 PRIMARY_DOWNLOAD_DIR = r"D:\Downloads"
 FALLBACK_DOWNLOAD_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -57,7 +59,7 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.2.2"
+APP_VERSION = "0.2.3"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -321,7 +323,9 @@ def looks_like_search_query(text):
 
 
 def normalize_url(text):
-    text = (text or "").strip().strip("\"'")
+    text = (text or "").strip()
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1]
     if not text:
         return START_URL
 
@@ -338,12 +342,26 @@ def normalize_url(text):
 
 
 def get_initial_url(argv):
-    for arg in argv[1:]:
-        if arg.startswith("-"):
-            continue
-        return normalize_url(arg)
-
-    return None
+    args = argv[1:]
+    if not args:
+        return None
+    if args[0] in {"--open-url", "--open-file"}:
+        if len(args) != 2:
+            raise ValueError("Expected one address or HTML file.")
+        mode, value = args
+        if mode == "--open-file":
+            if not os.path.isfile(value) or os.path.splitext(value)[1].lower() not in {".htm", ".html"}:
+                raise ValueError("The HTML file could not be opened.")
+            return QUrl.fromLocalFile(os.path.abspath(value)).toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        if not valid_launch_url(value) or QUrl(value).scheme() not in {"http", "https"}:
+            raise ValueError("Expected a valid HTTP or HTTPS address.")
+        return value
+    if len(args) != 1 or args[0].startswith("-"):
+        raise ValueError("Expected one address, --open-url URL, or --open-file HTML_FILE.")
+    value = normalize_url(args[0])
+    if not valid_launch_url(value):
+        raise ValueError("Unsupported launch address.")
+    return value
 
 
 class UrlLineEdit(QLineEdit):
@@ -392,7 +410,8 @@ class DownloadPage(QWebEnginePage):
 
     def acceptNavigationRequest(self, url, nav_type, is_main_frame):
         user_initiated = is_main_frame and nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked
-        if self.browser_window.open_external_scheme(url, user_initiated):
+        source_url = self.url() if is_main_frame else QUrl()
+        if self.browser_window.open_external_scheme(url, user_initiated, source_url):
             return False
 
         if is_main_frame and self.browser_window.looks_like_download(url):
@@ -470,6 +489,7 @@ class MiniBrowser(QMainWindow):
         self.download_actions = {}
         self.download_history = []
         self.latest_download_status = ""
+        self.external_prompt_open = False
         self.settings_data = load_settings()
         self.home_page = self.settings_data["home_page"]
         self.download_dir = self.settings_data["download_dir"]
@@ -697,6 +717,23 @@ class MiniBrowser(QMainWindow):
         download_dir_action.triggered.connect(self.choose_download_folder)
         settings_menu.addAction(download_dir_action)
 
+        settings_menu.addSeparator()
+        default_browser_action = QAction("Default Browser Settings...", self)
+        default_browser_action.triggered.connect(self.open_default_browser_settings)
+        settings_menu.addAction(default_browser_action)
+
+    def open_default_browser_settings(self):
+        if not QDesktopServices.openUrl(QUrl("ms-settings:defaultapps")):
+            QMessageBox.warning(self, "Default browser", "Open Windows Settings > Apps > Default apps and select MiniBrowser.")
+
+    def open_requested_url(self, url):
+        if url:
+            self.create_tab(url)
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def create_tab(self, url=None, switch=True):
         browser = BrowserView(self, self.tabs)
         page = DownloadPage(self, self.profile, browser)
@@ -816,6 +853,8 @@ class MiniBrowser(QMainWindow):
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
+        # Let the page intercept auth redirects; external apps still require approval.
+        settings.setUnknownUrlSchemePolicy(QWebEngineSettings.UnknownUrlSchemePolicy.AllowAllUnknownUrlSchemes)
 
     def navigate_to_url(self):
         text = self.url_bar.text().strip()
@@ -996,16 +1035,29 @@ class MiniBrowser(QMainWindow):
         )
         return popup_window.browser.page()
 
-    def open_external_scheme(self, url, user_initiated=False):
+    def open_external_scheme(self, url, user_initiated=False, source_url=None):
         scheme = url.scheme().lower()
         if scheme and scheme not in WEB_SCHEMES:
-            if user_initiated and QMessageBox.question(
-                self, "Open external application?", f"Open a {scheme} link in another application?\n\n{url.toDisplayString()[:500]}",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            ) == QMessageBox.StandardButton.Yes:
-                if not QDesktopServices.openUrl(url):
-                    self.show_status_message("No application could open this link.")
+            web_redirect = source_url is not None and source_url.scheme() in {"http", "https"}
+            if not url.isValid() or not (user_initiated or web_redirect) or self.external_prompt_open:
+                return True
+            origin = "This page"
+            if web_redirect:
+                origin = source_url.adjusted(
+                    QUrl.UrlFormattingOption.RemovePath | QUrl.UrlFormattingOption.RemoveQuery
+                    | QUrl.UrlFormattingOption.RemoveFragment | QUrl.UrlFormattingOption.RemoveUserInfo
+                ).toDisplayString()
+            self.external_prompt_open = True
+            try:
+                if QMessageBox.question(
+                    self, "Open external application?", f"{origin} wants to open a {scheme} link in another application.\n\nAllow this app to open?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                ) == QMessageBox.StandardButton.Yes:
+                    if not QDesktopServices.openUrl(url):
+                        self.show_status_message("No application could open this link.")
+            finally:
+                self.external_prompt_open = False
             return True
 
         return False
@@ -1103,13 +1155,38 @@ class MiniBrowser(QMainWindow):
         self.persist_user_settings()
 
 
-if __name__ == "__main__":
-    app = QApplication(sys.argv)
+def main(argv=None):
+    argv = sys.argv if argv is None else argv
+    # Website-supplied arguments must never be interpreted as Qt command-line flags.
+    app = QApplication([argv[0]])
     QApplication.setApplicationName(APP_NAME)
     QApplication.setApplicationVersion(APP_VERSION)
     app.setWindowIcon(QIcon(resource_path(*APP_ICON_RELATIVE_PATH)))
     app.setStyleSheet(APP_STYLESHEET)
 
-    window = MiniBrowser(get_initial_url(sys.argv))
-    window.showMaximized()
-    sys.exit(app.exec())
+    instance = None
+    try:
+        initial_url = get_initial_url(argv)
+        instance = BrowserInstance(APP_DATA_DIR, app)
+        pending = []
+        queue_url = pending.append
+        instance.url_received.connect(queue_url)
+        if not instance.start_or_forward(initial_url):
+            return 0
+        window = MiniBrowser(initial_url)
+        instance.url_received.disconnect(queue_url)
+        instance.url_received.connect(window.open_requested_url)
+        window.showMaximized()
+        for url in pending:
+            window.open_requested_url(url)
+        return app.exec()
+    except (OSError, ValueError) as error:
+        QMessageBox.warning(None, APP_NAME, str(error))
+        return 1
+    finally:
+        if instance is not None:
+            instance.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

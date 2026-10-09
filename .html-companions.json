@@ -5,34 +5,34 @@
     "name": "Markdown HTML Companion",
     "version": "0.1.0"
   },
-  "generatedAt": "2026-10-09T02:20:20.486974Z",
+  "generatedAt": "2026-10-09T03:12:47.175740Z",
   "repository": "yunhyok/MiniBrowser",
   "baseBranch": "main",
-  "baseSha": "26d378cf115408e0942c7ec66fb59a0733f3a491",
-  "branch": "codex/download-indicator-tabs",
+  "baseSha": "608fbe92edeabd4a1ec4be08337304a908ab04fd",
+  "branch": "codex/default-browser",
   "sourceMarkdownCount": 1,
   "generatedHtmlCount": 1,
   "documents": [
     {
       "source": "README.md",
-      "sourceBlobSha": "ae48a820fef00efc74f6d94da88ec0a1cc5e7600",
-      "sourceSha256": "f37fc4273645426a22bfc3aa15ee4d9db8def5202b161ba62753fd086bd10eb9",
+      "sourceBlobSha": "ecca43b7e74bd50908e51e255efb0b2aeaf5db55",
+      "sourceSha256": "86c485aaceb2488d94c3a81c5d51430981fdc468074f4dcd99eba050b9e9ef6a",
       "output": "README.companion.html",
-      "outputSha256": "30e2ceda479d7347dc48b63dc98d85174160133a3949fd4da093c2db84c2023d",
-      "headingCount": 6,
+      "outputSha256": "c04c9ba7cb4690fbf89957c7636391a7e22000cee307d3d9093d577fdefedeea",
+      "headingCount": 7,
       "visualClassification": "NONE",
       "visualTitle": "MiniBrowser build instructions",
       "diagramAdded": false,
       "evidence": [
         {
           "lineStart": 5,
-          "lineEnd": 15,
-          "summary": "Installation and download/tab-strip improvements in 0.2.2."
+          "lineEnd": 23,
+          "summary": "Installation, Windows default browser selection and authentication compatibility in 0.2.3."
         },
         {
-          "lineStart": 17,
-          "lineEnd": 74,
-          "summary": "Browser controls, source execution, build and installer validation."
+          "lineStart": 25,
+          "lineEnd": 83,
+          "summary": "Browser controls, source execution, build and isolated registration validation."
         }
       ],
       "urlCount": 2

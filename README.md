@@ -1,4 +1,4 @@
-# MiniBrowser 0.2.2
+# MiniBrowser 0.2.3
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
@@ -6,12 +6,20 @@ MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
 For a normal Windows installation, run **MiniBrowserSetup.exe** and follow the Korean or English wizard. It installs for the current user without administrator access. The portable package works when installation is unavailable:
 
-1. Extract **MiniBrowser-0.2.2-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.2.3-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe`; keep `_internal` beside it.
 
-Version 0.2.2 adds a Downloads button at the right of the address bar and places New Tab immediately after the last tab. Ordinary tabs use Qt WebEngine; Chrome is not bundled.
+Version 0.2.3 adds Windows default-browser registration and opens links from other applications in the running browser. Ordinary tabs use Qt WebEngine; Chrome is not bundled.
 
 When upgrading an installed copy, close MiniBrowser and any old remote browser windows, then run the new installer. It removes the old `runtime\chrome-win64` payload and its manifest. For portable copies, use a fresh extraction folder and remove the old application's `runtime` folder after closing it.
+
+## Set as the default browser
+
+The installer registers MiniBrowser for the current user as a candidate for HTTP, HTTPS, `.htm`, and `.html` on Windows 10 and 11. It does not change your chosen defaults. After installation, choose **Settings > Default Browser Settings...** in MiniBrowser to open **Windows Settings > Apps > Default apps**. On Windows 10, choose MiniBrowser under **Web browser**; on Windows 11, select MiniBrowser and choose **Set default**, or select the individual associations. Portable and source copies do not register themselves.
+
+Links opened by other applications use a new tab in the running MiniBrowser, preserving its cookies and login session. Starting MiniBrowser again without an address brings the existing window forward. Only one process opens the same user profile at a time.
+
+Authentication pages may return to the original application through a custom protocol after you confirm the prompt. The original application must already register that protocol. HTTP callbacks to a local application also work as ordinary web navigation. This does not bypass authentication providers that reject embedded browsers, or change apps that use their own browser or authentication window.
 
 ## Controls and fixes
 
@@ -21,13 +29,14 @@ When upgrading an installed copy, close MiniBrowser and any old remote browser w
 - The address field has an accessible label. Back/Forward reflect actual history; Reload switches to Stop while loading.
 - `Ctrl+L` address, `Ctrl+T` new tab, `Ctrl+W` close tab, `Ctrl+Tab` / `Ctrl+Shift+Tab` switch tabs, `Esc` stop, `Alt+Home` home.
 - Persistent web profile and saved home page restored on startup; atomic settings saves report failures.
-- Existing and concurrent same-name downloads are preserved. Popup pages are released on close; external application links require a user click and confirmation.
+- Existing and concurrent same-name downloads are preserved. Popup pages are released on close; external application links from clicks or main-frame web redirects require confirmation.
 
 The [0.2.0 review and validation notes](docs/review-2026-09-10.md) are historical; their remote-desktop integration was removed in 0.2.1.
 
 ## Project Layout
 
 - `mini_browser.py`: main source file
+- `browser_instance.py`: profile lock and forwarding external launches to the running browser
 - `MiniBrowser.spec`: PyInstaller spec file
 - `assets\minibrowser.ico`: application and installer icon
 - `tools\generate_icon.py`: regenerates `assets\minibrowser.ico` and preview PNG
@@ -67,8 +76,8 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build also creates `dist\MiniBrowser-0.2.2-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The installer defaults to `%LOCALAPPDATA%\Programs\MiniBrowser`, offers an optional Desktop shortcut, and registers an uninstaller in Windows Installed apps. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including settings, the Qt profile, and any old `remote-profile` data. That old profile is no longer used by the application.
+The same build also creates `dist\MiniBrowser-0.2.3-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The installer defaults to `%LOCALAPPDATA%\Programs\MiniBrowser`, offers an optional Desktop shortcut, and registers an uninstaller in Windows Installed apps. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including settings, the Qt profile, and any old `remote-profile` data. That old profile is no longer used by the application.
 
-The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
+The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 
 `-SkipAppBuild` can reuse a previously built application. Packaging rejects an old output folder containing `runtime`; rebuild normally to create a clean package.

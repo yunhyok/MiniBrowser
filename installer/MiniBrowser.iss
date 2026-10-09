@@ -32,6 +32,7 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 ArchitecturesAllowed=x64compatible
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -51,6 +52,27 @@ Type: dirifempty; Name: "{app}\runtime"
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\MiniBrowser.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\MiniBrowser.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Registry]
+; Register choices only: Windows Settings owns the user's default assignments.
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppId}"; ValueData: "Software\Clients\StartMenuInternet\{#MyAppId}\Capabilities"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}"; ValueType: string; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\DefaultIcon"; ValueType: string; ValueData: """{app}\MiniBrowser.exe"",0"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\shell\open\command"; ValueType: string; ValueData: """{app}\MiniBrowser.exe"""
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Browse HTTP and HTTPS websites and open HTML files with {#MyAppName}."
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\MiniBrowser.exe"",0"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "{#MyAppId}.URL"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "{#MyAppId}.URL"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "{#MyAppId}.HTML"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\{#MyAppId}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "{#MyAppId}.HTML"
+Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.URL"; ValueType: string; ValueData: "{#MyAppName} URL"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.URL"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.URL\DefaultIcon"; ValueType: string; ValueData: """{app}\MiniBrowser.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.URL\shell\open\command"; ValueType: string; ValueData: """{app}\MiniBrowser.exe"" --open-url ""%1"""
+Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.HTML"; ValueType: string; ValueData: "{#MyAppName} HTML Document"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.HTML\DefaultIcon"; ValueType: string; ValueData: """{app}\MiniBrowser.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.HTML\shell\open\command"; ValueType: string; ValueData: """{app}\MiniBrowser.exe"" --open-file ""%1"""
 
 [Run]
 Filename: "{app}\MiniBrowser.exe"; Description: "{cm:LaunchProgram,{#MyAppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent

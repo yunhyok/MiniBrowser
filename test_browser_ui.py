@@ -21,6 +21,11 @@ class PageHandler(BaseHTTPRequestHandler):
     restored_cookie = False
 
     def do_GET(self):
+        if self.path == "/auth-redirect":
+            self.send_response(302)
+            self.send_header("Location", "minibrowser-test://callback?code=sample%2Bcode&state=sample")
+            self.end_headers()
+            return
         if self.path == "/restore-cookie":
             type(self).restored_cookie = "restart-smoke=local-test" in self.headers.get("Cookie", "")
         self.send_response(200)
@@ -194,6 +199,33 @@ app.exec()
                     question.assert_not_called()
                     self.assertTrue(window.open_external_scheme(url, True))
                     open_url.assert_called_once_with(url)
+
+                callback = mb.QUrl("minibrowser-test://callback?code=sample%2Bcode&state=sample")
+                with patch.object(mb.QDesktopServices, "openUrl", return_value=True) as open_url, patch.object(mb.QMessageBox, "question", return_value=mb.QMessageBox.StandardButton.Yes) as question:
+                    window.create_tab(home.replace("/one", "/auth-redirect"))
+                    self.wait_for(lambda: open_url.called)
+                    open_url.assert_called_once_with(callback)
+                    self.assertNotIn("sample%2Bcode", question.call_args.args[2])
+                window.close_tab(window.tabs.currentIndex())
+                with patch.object(mb.QDesktopServices, "openUrl") as open_url, patch.object(mb.QMessageBox, "question", return_value=mb.QMessageBox.StandardButton.No) as question:
+                    view.page().runJavaScript("window.location = 'minibrowser-test://callback?code=declined'")
+                    self.wait_for(lambda: question.called)
+                    open_url.assert_not_called()
+                with patch.object(mb.QDesktopServices, "openUrl") as open_url, patch.object(mb.QMessageBox, "question") as question:
+                    self.assertFalse(view.page().acceptNavigationRequest(callback, mb.QWebEnginePage.NavigationType.NavigationTypeOther, False))
+                    open_url.assert_not_called()
+                    question.assert_not_called()
+
+                launched_url = home + "?state=sample%2Bstate&code=sample'"
+                window.open_requested_url(launched_url)
+                self.assertEqual(window.tabs.count(), 2)
+                self.wait_for(lambda: window.current_browser().url().toString() == launched_url)
+                window.open_requested_url("")
+                self.assertEqual(window.tabs.count(), 2)
+                window.close_tab(window.tabs.currentIndex())
+                with patch.object(mb.QDesktopServices, "openUrl", return_value=True) as open_url:
+                    window.open_default_browser_settings()
+                    open_url.assert_called_once_with(mb.QUrl("ms-settings:defaultapps"))
 
                 with patch.object(mb, "save_settings", side_effect=PermissionError("read only")), patch.object(mb.QMessageBox, "warning") as warning:
                     window.home_page = "https://example.net/"

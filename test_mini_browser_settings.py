@@ -8,6 +8,36 @@ import mini_browser
 
 
 class SettingsTests(unittest.TestCase):
+    def test_shell_url_preserves_auth_parameters_and_rejects_flags(self):
+        url = "https://example.org/login?state=a%2Bb%26c&redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fdone#part"
+        self.assertEqual(mini_browser.get_initial_url(["MiniBrowser.exe", "--open-url", url]), url)
+        for args in (
+            ["--open-url"], ["--open-url", url, "--platformpluginpath", "bad"],
+            ["--open-url", "javascript:alert(1)"], ["--open-url", "file:///C:/test.html"],
+            ["--open-url", "https://"], ["--open-url", "https://example.org/\n"],
+            ["--platformpluginpath", "bad"],
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                mini_browser.get_initial_url(["MiniBrowser.exe"] + args)
+
+    def test_normalize_preserves_apostrophe_in_auth_url(self):
+        url = "https://example.org/callback?state=abc'"
+        self.assertEqual(mini_browser.normalize_url(url), url)
+        self.assertEqual(mini_browser.normalize_url('"' + url + '"'), url)
+        self.assertEqual(mini_browser.get_initial_url(["MiniBrowser.exe", "--open-url", url]), url)
+
+    def test_shell_html_file_supports_spaces_unicode_and_reserved_characters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "한글 page #1.html")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("<title>local</title>")
+            url = mini_browser.get_initial_url(["MiniBrowser.exe", "--open-file", path])
+            self.assertEqual(mini_browser.QUrl(url).toLocalFile(), path.replace("\\", "/"))
+            self.assertIn("%23", url)
+            for invalid in (os.path.join(folder, "missing.html"), __file__):
+                with self.assertRaises(ValueError):
+                    mini_browser.get_initial_url(["MiniBrowser.exe", "--open-file", invalid])
+
     def test_invalid_types_and_encoding_use_defaults(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "settings.json")
