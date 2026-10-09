@@ -11,7 +11,7 @@ from browser_instance import valid_launch_url
 
 
 PROBE = r'''
-import json, sys, time
+import gc, json, sys, time
 from pathlib import Path
 from PyQt6.QtCore import QCoreApplication, QTimer
 from PyQt6.QtNetwork import QLocalSocket
@@ -19,13 +19,8 @@ from browser_instance import BrowserInstance
 role, folder, value = sys.argv[1:]
 app = QCoreApplication(['launch probe'])
 instance = BrowserInstance(folder, app)
-original_read = instance.read_request
-def traced_read(socket, buffer):
-    before = (len(buffer), socket.bytesAvailable())
-    original_read(socket, buffer)
-    with open(Path(folder)/'ipc-trace.jsonl', 'a', encoding='utf-8') as handle:
-        handle.write(json.dumps({'before': before, 'buffer': len(buffer), 'handled': socket.property('handled'), 'pending_write': socket.bytesToWrite(), 'state': socket.state().name}) + '\n')
-instance.read_request = traced_read
+if role == 'gc_server':
+    instance.server.newConnection.connect(gc.collect)
 if role in {'raw', 'delayed'}:
     socket = QLocalSocket()
     socket.connectToServer(instance.name)
@@ -51,7 +46,7 @@ if role in {'raw', 'delayed'}:
 else:
     primary = instance.start_or_forward(value or None)
     print('PRIMARY' if primary else 'FORWARDED', flush=True)
-    if primary and role in {'server', 'race'}:
+    if primary and role in {'server', 'race', 'gc_server'}:
         def received(url):
             with open(Path(folder)/'received.jsonl', 'a', encoding='utf-8') as handle:
                 handle.write(json.dumps(url) + '\n')
@@ -82,7 +77,7 @@ class BrowserInstanceTests(unittest.TestCase):
     def finish(self, process):
         stdout, stderr = process.communicate(timeout=15)
         if process.returncode:
-            for name in ('received.jsonl', 'ipc-trace.jsonl'):
+            for name in ('received.jsonl',):
                 path = Path(process.probe_folder) / name
                 if path.exists():
                     stderr += '\n' + name + ':\n' + path.read_text(encoding='utf-8')
@@ -137,6 +132,17 @@ class BrowserInstanceTests(unittest.TestCase):
                 url = "https://example.org/callback?state=delayed"
                 payload = (json.dumps(url) + "\n").encode()
                 self.assertEqual(self.finish(self.start("delayed", folder, payload.hex())).strip(), "OK")
+            finally:
+                owner.terminate()
+                owner.communicate(timeout=5)
+
+    def test_pending_connection_survives_garbage_collection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            owner = self.start("gc_server", folder)
+            try:
+                self.wait_ready(owner, folder)
+                payload = (json.dumps("https://example.org/fragmented") + "\n").encode()
+                self.assertEqual(self.finish(self.start("raw", folder, payload.hex())).strip(), "OK")
             finally:
                 owner.terminate()
                 owner.communicate(timeout=5)

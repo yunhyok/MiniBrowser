@@ -35,6 +35,7 @@ class BrowserInstance(QObject):
         self.lock = QLockFile(os.path.join(data_dir, "instance.lock"))
         self.lock.setStaleLockTime(0)
         self.server = QLocalServer(self)
+        self.connections = set()
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.server.newConnection.connect(self.accept_connections)
 
@@ -83,6 +84,9 @@ class BrowserInstance(QObject):
     def accept_connections(self):
         while self.server.hasPendingConnections():
             socket = self.server.nextPendingConnection()
+            # Keep Python wrappers and their signal callbacks alive until disconnect.
+            self.connections.add(socket)
+            socket.disconnected.connect(lambda s=socket: self.connections.discard(s))
             socket.setReadBufferSize(MAX_REQUEST_BYTES + 1)
             timer = QTimer(socket)
             timer.setSingleShot(True)
