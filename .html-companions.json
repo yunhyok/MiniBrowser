@@ -5,33 +5,33 @@
     "name": "Markdown HTML Companion",
     "version": "0.1.0"
   },
-  "generatedAt": "2026-09-10T00:52:44.553204Z",
+  "generatedAt": "2026-10-09T02:20:20.486974Z",
   "repository": "yunhyok/MiniBrowser",
   "baseBranch": "main",
-  "baseSha": "4588d759514b83bc84ce9d2bf8958a1baf11de00",
-  "branch": "codex/remove-bundled-chrome",
+  "baseSha": "26d378cf115408e0942c7ec66fb59a0733f3a491",
+  "branch": "codex/download-indicator-tabs",
   "sourceMarkdownCount": 1,
   "generatedHtmlCount": 1,
   "documents": [
     {
       "source": "README.md",
-      "sourceBlobSha": "c1e8cd48f7e73adb8eac4d4c6683368387c019d3",
-      "sourceSha256": "c6566f21d0efdb2fc970a215525f1616506ec91b5ff3a493a6942583b9c284ef",
+      "sourceBlobSha": "ae48a820fef00efc74f6d94da88ec0a1cc5e7600",
+      "sourceSha256": "f37fc4273645426a22bfc3aa15ee4d9db8def5202b161ba62753fd086bd10eb9",
       "output": "README.companion.html",
-      "outputSha256": "5eacd1bde4051e46ef3859e7899bb3b004fac724e2e41a0e5427cf9d9544e128",
+      "outputSha256": "30e2ceda479d7347dc48b63dc98d85174160133a3949fd4da093c2db84c2023d",
       "headingCount": 6,
       "visualClassification": "NONE",
       "visualTitle": "MiniBrowser build instructions",
       "diagramAdded": false,
       "evidence": [
         {
-          "lineEnd": 15,
           "lineStart": 5,
-          "summary": "Installation and removal of the bundled Chrome payload."
+          "lineEnd": 15,
+          "summary": "Installation and download/tab-strip improvements in 0.2.2."
         },
         {
-          "lineEnd": 69,
           "lineStart": 17,
+          "lineEnd": 74,
           "summary": "Browser controls, source execution, build and installer validation."
         }
       ],

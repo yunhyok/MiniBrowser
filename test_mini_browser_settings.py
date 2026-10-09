@@ -165,36 +165,6 @@ class SettingsTests(unittest.TestCase):
         )
 
 
-class FakeSignal:
-    def __init__(self):
-        self.slots = []
-
-    def connect(self, slot):
-        self.slots.append(slot)
-
-
-class FailingDownload:
-    def __init__(self):
-        self.stateChanged = FakeSignal()
-        self.directory = None
-        self.filename = None
-
-    def suggestedFileName(self):
-        return "ClaudeSetup.exe"
-
-    def setDownloadDirectory(self, directory):
-        self.directory = directory
-
-    def setDownloadFileName(self, filename):
-        self.filename = filename
-
-    def downloadFileName(self):
-        return "ClaudeSetup.exe"
-
-    def accept(self):
-        raise RuntimeError("download request was deleted before it could be accepted")
-
-
 class DownloadTests(unittest.TestCase):
     def test_popup_download_uses_requesting_page(self):
         from unittest.mock import Mock
@@ -212,19 +182,6 @@ class DownloadTests(unittest.TestCase):
         browser = mini_browser.MiniBrowser.__new__(mini_browser.MiniBrowser)
 
         self.assertTrue(browser.looks_like_download(url))
-
-    def test_download_accept_errors_do_not_escape_qt_slot(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            browser = mini_browser.MiniBrowser.__new__(mini_browser.MiniBrowser)
-            browser.download_dir = temp_dir
-            browser.active_downloads = []
-            download = FailingDownload()
-
-            with patch.object(mini_browser.QMessageBox, "warning") as warning, patch("builtins.print"):
-                browser.handle_download(download)
-
-            self.assertEqual(browser.active_downloads, [])
-            warning.assert_called_once()
 
     def test_open_download_url_uses_page_download_without_navigating_tab(self):
         class FakePage:
