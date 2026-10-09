@@ -19,6 +19,13 @@ from browser_instance import BrowserInstance
 role, folder, value = sys.argv[1:]
 app = QCoreApplication(['launch probe'])
 instance = BrowserInstance(folder, app)
+original_read = instance.read_request
+def traced_read(socket, buffer):
+    before = (len(buffer), socket.bytesAvailable())
+    original_read(socket, buffer)
+    with open(Path(folder)/'ipc-trace.jsonl', 'a', encoding='utf-8') as handle:
+        handle.write(json.dumps({'before': before, 'buffer': len(buffer), 'handled': socket.property('handled'), 'pending_write': socket.bytesToWrite(), 'state': socket.state().name}) + '\n')
+instance.read_request = traced_read
 if role in {'raw', 'delayed'}:
     socket = QLocalSocket()
     socket.connectToServer(instance.name)
@@ -69,10 +76,16 @@ class BrowserInstanceTests(unittest.TestCase):
                 process.terminate()
             process.communicate(timeout=5)
         self.addCleanup(cleanup)
+        process.probe_folder = folder
         return process
 
     def finish(self, process):
         stdout, stderr = process.communicate(timeout=15)
+        if process.returncode:
+            for name in ('received.jsonl', 'ipc-trace.jsonl'):
+                path = Path(process.probe_folder) / name
+                if path.exists():
+                    stderr += '\n' + name + ':\n' + path.read_text(encoding='utf-8')
         self.assertEqual(process.returncode, 0, stderr)
         return stdout
 
