@@ -17,11 +17,12 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher=Yunhyok
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
-DisableDirPage=auto
+DisableDirPage=no
 DisableProgramGroupPage=auto
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
 OutputBaseFilename={#MyOutputBaseFilename}
 SetupIconFile=..\assets\minibrowser.ico
@@ -75,7 +76,7 @@ Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.HTML\DefaultIcon"; ValueType: s
 Root: HKCU; Subkey: "Software\Classes\{#MyAppId}.HTML\shell\open\command"; ValueType: string; ValueData: """{app}\MiniBrowser.exe"" --open-file ""%1"""
 
 [Run]
-Filename: "{app}\MiniBrowser.exe"; Description: "{cm:LaunchProgram,{#MyAppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MiniBrowser.exe"; Description: "{cm:LaunchProgram,{#MyAppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);

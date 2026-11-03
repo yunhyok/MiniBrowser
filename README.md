@@ -81,3 +81,7 @@ The same build also creates `dist\MiniBrowser-0.2.3-portable.zip` and `dist\Mini
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 
 `-SkipAppBuild` can reuse a previously built application. Packaging rejects an old output folder containing `runtime`; rebuild normally to create a clean package.
+
+## Installer 0.2.4
+
+The destination page is shown on fresh installs and reinstalls, with a Browse button for another drive or folder. New all-user installs default to Windows Program Files. Existing install mode, selected path and user settings are preserved. Choosing the current-user mode keeps its per-user default and needs no administrator rights.
