@@ -19,8 +19,10 @@ import mini_browser as mb
 
 class PageHandler(BaseHTTPRequestHandler):
     restored_cookie = False
+    last_headers = {}
 
     def do_GET(self):
+        type(self).last_headers = {key.lower(): value for key, value in self.headers.items()}
         if self.path == "/auth-redirect":
             self.send_response(302)
             self.send_header("Location", "minibrowser-test://callback?code=sample%2Bcode&state=sample")
@@ -115,6 +117,10 @@ app.exec()
                 window.show()
                 view = window.current_browser()
                 self.wait_for(lambda: view.url().toString() == home and view.title() == "Local test" and not view.property("is_loading"))
+                self.assertNotIn("QtWebEngine/", PageHandler.last_headers.get("user-agent", ""))
+                self.assertIn("Chrome/", PageHandler.last_headers.get("user-agent", ""))
+                self.assertTrue(PageHandler.last_headers.get("accept-language"))
+                self.assertIn("Google Chrome", PageHandler.last_headers.get("sec-ch-ua", ""))
                 self.assertFalse(window.profile.isOffTheRecord())
                 self.assertEqual(window.profile.httpCacheType(), mb.QWebEngineProfile.HttpCacheType.DiskHttpCache)
                 self.assertFalse(window.back_action.isEnabled())

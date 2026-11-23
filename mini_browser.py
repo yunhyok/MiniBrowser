@@ -1,10 +1,11 @@
 import json
 import os
+import re
 import sys
 import tempfile
 import urllib.parse
 
-from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QLocale, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -59,7 +60,7 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.2.4"
+APP_VERSION = "0.2.5"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -268,6 +269,61 @@ def toolbar_icon(glyph, fallback):
     painter.drawText(0, 0, 20, 20, Qt.AlignmentFlag.AlignCenter, glyph)
     painter.end()
     return QIcon(pixmap)
+
+
+def build_user_agent(default_ua):
+    """Strip the non-standard QtWebEngine token while keeping the real Chromium version."""
+    return re.sub(r"\s*QtWebEngine/\S+", "", default_ua or "").strip()
+
+
+def build_accept_language(ui_languages=None):
+    """Build a standard Accept-Language header from OS UI locales."""
+    raw_languages = QLocale.system().uiLanguages() if ui_languages is None else ui_languages
+    tags = []
+    seen = set()
+    for item in list(raw_languages) + ["en-US", "en"]:
+        if not isinstance(item, str):
+            continue
+        parts = [part for part in item.replace("_", "-").split("-") if part]
+        if not parts:
+            continue
+        # Drop 4-letter ISO 15924 script subtags (e.g. ko-Kore-KR -> ko-KR, ko-Kore -> ko)
+        # to match standard Chromium Accept-Language headers.
+        cleaned = [parts[0].lower()]
+        for part in parts[1:]:
+            if len(part) == 4 and part.isalpha():
+                continue
+            cleaned.append(part.upper() if len(part) == 2 and part.isalpha() else part)
+        tag = "-".join(cleaned[:2])
+        key = tag.lower()
+        if key not in seen:
+            seen.add(key)
+            tags.append(tag)
+        if len(tags) >= 5:
+            break
+
+    if not tags:
+        return "en-US,en;q=0.9"
+
+    weighted = [tags[0]]
+    for index, tag in enumerate(tags[1:], start=1):
+        quality = max(1, 10 - index)
+        weighted.append(f"{tag};q=0.{quality}")
+    return ",".join(weighted)
+
+
+def configure_profile_headers(profile):
+    """Configure standard Chromium-compatible HTTP headers and Client Hints."""
+    user_agent = build_user_agent(profile.httpUserAgent())
+    if user_agent:
+        profile.setHttpUserAgent(user_agent)
+    profile.setHttpAcceptLanguage(build_accept_language())
+    client_hints = profile.clientHints()
+    full_version = client_hints.fullVersion()
+    if full_version:
+        brands = dict(client_hints.fullVersionList())
+        brands.setdefault("Google Chrome", full_version)
+        client_hints.setFullVersionList(brands)
 
 
 def default_settings():
@@ -517,6 +573,7 @@ class MiniBrowser(QMainWindow):
         profile.setPersistentPermissionsPolicy(
             QWebEngineProfile.PersistentPermissionsPolicy.StoreOnDisk
         )
+        configure_profile_headers(profile)
         profile.downloadRequested.connect(self.handle_download)
         self.profile = profile
         QApplication.instance().aboutToQuit.connect(self.shutdown_profile)

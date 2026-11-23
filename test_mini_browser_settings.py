@@ -194,6 +194,31 @@ class SettingsTests(unittest.TestCase):
             "https://localhost:8080",
         )
 
+    def test_build_user_agent_strips_qtwebengine_token(self):
+        default_ua = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) QtWebEngine/6.11.0 Chrome/140.0.0.0 Safari/537.36"
+        )
+        self.assertEqual(
+            mini_browser.build_user_agent(default_ua),
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+        )
+
+    def test_build_accept_language_formats_system_locales_with_fallbacks(self):
+        self.assertEqual(
+            mini_browser.build_accept_language(["ko-Kore-KR", "ko-KR", "ko-Kore", "ko"]),
+            "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        )
+        self.assertEqual(
+            mini_browser.build_accept_language(["en-US", "en"]),
+            "en-US,en;q=0.9",
+        )
+        self.assertEqual(
+            mini_browser.build_accept_language([]),
+            "en-US,en;q=0.9",
+        )
+
 
 class DownloadTests(unittest.TestCase):
     def test_popup_download_uses_requesting_page(self):

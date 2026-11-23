@@ -85,3 +85,7 @@ The verifier compiles the same installer with a unique test identity, installs i
 ## Installer 0.2.4
 
 The destination page is shown on fresh installs and reinstalls, with a Browse button for another drive or folder. New all-user installs default to Windows Program Files. Existing install mode, selected path and user settings are preserved. Choosing the current-user mode keeps its per-user default and needs no administrator rights.
+
+## Compatibility 0.2.5
+
+Configures standard Chromium-compatible `Accept-Language` (derived from the OS locale), `User-Agent` (stripping the non-standard `QtWebEngine` token while keeping the real Chromium version), and `Sec-CH-UA` Client Hints on the browser profile to prevent false-positive WAF blocks on websites that reject missing language headers or embedded WebEngine tokens.
