@@ -184,6 +184,63 @@ app.exec()
                     window.close_tab(window.tabs.count() - 1)
                 assert_plus_after_last_tab()
 
+                self.assertEqual(window.url_bar.cursorPosition(), 0)
+                self.assertTrue(view.settings().testAttribute(mb.QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard))
+                self.assertFalse(view.settings().testAttribute(mb.QWebEngineSettings.WebAttribute.JavascriptCanPaste))
+
+                # Bookmarks: add, navigate, middle-click background tab, rename, remove, and persist rollback.
+                self.assertFalse(window.bookmarks_bar.isVisible())
+                with patch.object(mb, "save_settings") as save_mock:
+                    window.bookmark_action.trigger()
+                    self.assertEqual(window.bookmarks, [{"title": "Local test", "url": home}])
+                    self.assertTrue(window.bookmarks_bar.isVisible())
+                    self.assertEqual(len(window.bookmarks_bar.findChildren(mb.BookmarkButton)), 1)
+                    self.assertEqual(window.bookmark_action.text(), "Remove This Bookmark")
+                    save_mock.assert_called_once()
+
+                    # Toggle bar off and back on.
+                    window.toggle_bookmarks_bar_action.trigger()
+                    self.assertFalse(window.bookmarks_bar.isVisible())
+                    window.toggle_bookmarks_bar_action.trigger()
+                    self.assertTrue(window.bookmarks_bar.isVisible())
+
+                    # Middle-click bookmark bar button opens in a background tab.
+                    bm_button = window.bookmarks_bar.findChildren(mb.BookmarkButton)[0]
+                    tabs_before = window.tabs.count()
+                    QTest.mouseClick(bm_button, Qt.MouseButton.MiddleButton)
+                    self.assertEqual(window.tabs.count(), tabs_before + 1)
+                    self.assertEqual(window.tabs.currentIndex(), 0)
+                    window.close_tab(window.tabs.count() - 1)
+
+                    # Rename with ampersand escaping and remove via helper.
+                    with patch.object(mb.QInputDialog, "getText", return_value=("A & B", True)):
+                        window.rename_bookmark(home)
+                    self.assertEqual(window.bookmarks[0]["title"], "A & B")
+                    self.assertEqual(window.bookmarks_bar.findChildren(mb.BookmarkButton)[0].text(), "A && B")
+                    window.remove_bookmark(home)
+                    self.assertEqual(window.bookmarks, [])
+                    self.assertFalse(window.bookmarks_bar.isVisible())
+                    self.assertEqual(window.bookmark_action.text(), "Bookmark This Page")
+
+                # createWindow routes tab requests to tabs and dialog/window requests to popups.
+                tabs_before = window.tabs.count()
+                fg_page = view.page().createWindow(mb.QWebEnginePage.WebWindowType.WebBrowserTab)
+                self.assertEqual(window.tabs.count(), tabs_before + 1)
+                self.assertIs(window.current_browser().page(), fg_page)
+                window.close_tab(window.tabs.currentIndex())
+
+                bg_page = view.page().createWindow(mb.QWebEnginePage.WebWindowType.WebBrowserBackgroundTab)
+                self.assertEqual(window.tabs.count(), tabs_before + 1)
+                self.assertIsNot(window.current_browser().page(), bg_page)
+                window.close_tab(window.tabs.count() - 1)
+
+                dialog_page = view.page().createWindow(mb.QWebEnginePage.WebWindowType.WebDialog)
+                self.assertEqual(len(window.popup_windows), 1)
+                self.assertIs(dialog_page.parent(), window.popup_windows[0].browser)
+                window.popup_windows[0].close()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                self.wait_for(lambda: not window.popup_windows)
+
                 page = window.create_popup_page()
                 popup = window.popup_windows[0]
                 self.assertIs(page.parent(), popup.browser)
@@ -197,6 +254,16 @@ app.exec()
                 self.assertTrue(source.isWindow())
                 source.close()
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+                # Closing main window closes owned popup and source windows.
+                window.create_popup_page()
+                window.open_source_window("<html>child</html>")
+                self.assertEqual(len(window.popup_windows), 1)
+                self.assertEqual(len(window.source_windows), 1)
+                window.close()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                self.wait_for(lambda: not window.popup_windows and not window.source_windows)
+                window.show()
 
                 with patch.object(mb.QDesktopServices, "openUrl") as open_url, patch.object(mb.QMessageBox, "question", return_value=mb.QMessageBox.StandardButton.Yes) as question:
                     url = mb.QUrl("mailto:test@example.invalid")
@@ -235,8 +302,10 @@ app.exec()
 
                 with patch.object(mb, "save_settings", side_effect=PermissionError("read only")), patch.object(mb.QMessageBox, "warning") as warning:
                     window.home_page = "https://example.net/"
+                    window.bookmarks.append({"title": "Unsaved", "url": "https://example.net/"})
                     self.assertFalse(window.persist_user_settings())
                     self.assertEqual(window.home_page, home)
+                    self.assertEqual(window.bookmarks, [])
                     warning.assert_called_once()
 
                 destination = Path(settings["download_dir"])

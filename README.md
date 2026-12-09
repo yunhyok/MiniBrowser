@@ -89,3 +89,9 @@ The destination page is shown on fresh installs and reinstalls, with a Browse bu
 ## Compatibility 0.2.5
 
 Configures standard Chromium-compatible `Accept-Language` (derived from the OS locale), `User-Agent` (stripping the non-standard `QtWebEngine` token while keeping the real Chromium version), and `Sec-CH-UA` Client Hints on the browser profile to prevent false-positive WAF blocks on websites that reject missing language headers or embedded WebEngine tokens.
+
+## Bookmarks and Fixes 0.2.6
+
+- Adds bookmarks saved in `settings.json`: toggle the current page with the toolbar star button or `Ctrl+D`, open or manage saved pages from the `Bookmarks` menu and toggleable Bookmarks Bar (`Ctrl+Shift+B`, middle-click to open in a background tab, right-click to open in a new tab, rename, or delete).
+- Opens `target="_blank"` and middle-clicked links in foreground/background tabs instead of `"Login"` popup windows, keeping popup windows for OAuth/dialog flows with real page titles.
+- Closes owned popup and source windows when exiting the main window, enables copy-to-clipboard for web pages (keeping paste disabled), keeps long URLs scrolled to the domain start, and guards empty download filenames.

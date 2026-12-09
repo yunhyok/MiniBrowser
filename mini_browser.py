@@ -60,7 +60,7 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.2.5"
+APP_VERSION = "0.2.6"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -114,6 +114,17 @@ QToolBar QToolButton:hover {
 
 QToolBar QToolButton:pressed {
     background-color: #dde3ee;
+}
+
+QToolBar#BookmarksToolBar {
+    background-color: #fafbfc;
+    padding: 2px 6px;
+    spacing: 2px;
+}
+
+QToolBar#BookmarksToolBar QToolButton {
+    padding: 3px 8px;
+    font-size: 12px;
 }
 
 QToolButton#DownloadsButton[busy="true"] {
@@ -252,7 +263,7 @@ def resource_path(*parts):
     return os.path.join(base_dir, *parts)
 
 
-def toolbar_icon(glyph, fallback):
+def toolbar_icon(glyph, fallback, color="#374151"):
     """Use Windows' matching monochrome symbols, with a Qt fallback elsewhere."""
     families = QFontDatabase.families()
     family = next((name for name in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if name in families), None)
@@ -265,7 +276,7 @@ def toolbar_icon(glyph, fallback):
     font = QFont(family)
     font.setPixelSize(18)
     painter.setFont(font)
-    painter.setPen(QColor("#374151"))
+    painter.setPen(QColor(color))
     painter.drawText(0, 0, 20, 20, Qt.AlignmentFlag.AlignCenter, glyph)
     painter.end()
     return QIcon(pixmap)
@@ -326,10 +337,38 @@ def configure_profile_headers(profile):
         client_hints.setFullVersionList(brands)
 
 
+BOOKMARK_SCHEMES = {"http", "https", "file"}
+
+
+def clean_bookmarks(raw):
+    if not isinstance(raw, list):
+        return []
+    cleaned = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url", "")
+        if not isinstance(url, str) or "\0" in url:
+            continue
+        url = url.strip()
+        parsed = QUrl(url)
+        if not url or not parsed.isValid() or parsed.scheme().lower() not in BOOKMARK_SCHEMES:
+            continue
+        if url in seen:
+            continue
+        seen.add(url)
+        title = item.get("title", "")
+        title = title.strip() if isinstance(title, str) and "\0" not in title else ""
+        cleaned.append({"title": title or parsed.host() or url, "url": url})
+    return cleaned
+
+
 def default_settings():
     return {
         "home_page": START_URL,
         "download_dir": DEFAULT_DOWNLOAD_DIR,
+        "bookmarks": [],
     }
 
 
@@ -350,6 +389,7 @@ def load_settings(path=SETTINGS_FILE):
             settings["home_page"] = normalize_url(home_page)
         if download_dir:
             settings["download_dir"] = download_dir
+        settings["bookmarks"] = clean_bookmarks(loaded.get("bookmarks"))
 
     return settings
 
@@ -359,11 +399,12 @@ def save_settings(settings, path=SETTINGS_FILE):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     clean_settings = default_settings()
     clean_settings.update(settings or {})
+    clean_settings["bookmarks"] = clean_bookmarks(clean_settings.get("bookmarks"))
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(path), delete=False) as handle:
             temp_path = handle.name
-            json.dump(clean_settings, handle, indent=2)
+            json.dump(clean_settings, handle, indent=2, ensure_ascii=False)
         os.replace(temp_path, path)
     finally:
         if temp_path and os.path.exists(temp_path):
@@ -445,12 +486,27 @@ class TabBar(QTabBar):
         super().mouseReleaseEvent(event)
 
 
+class BookmarkButton(QToolButton):
+    """A bookmark bar button that opens in a new tab when middle-clicked."""
+
+    def __init__(self, on_middle_click, parent=None):
+        super().__init__(parent)
+        self._on_middle_click = on_middle_click
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton and self.rect().contains(event.pos()):
+            self._on_middle_click()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class NewTabCorner(QWidget):
     def sizeHint(self):
         size = super().sizeHint()
         tabs = self.parentWidget()
-        # Fill unused strip space so the button sits directly after the tabs.
-        size.setWidth(max(size.width(), tabs.width() - tabs.tabBar().sizeHint().width()))
+        if tabs is not None:
+            # Fill unused strip space so the button sits directly after the tabs.
+            size.setWidth(max(size.width(), tabs.width() - tabs.tabBar().sizeHint().width()))
         return size
 
 
@@ -462,6 +518,10 @@ class DownloadPage(QWebEnginePage):
         self.browser_window = browser_window
 
     def createWindow(self, window_type):
+        if window_type == QWebEnginePage.WebWindowType.WebBrowserTab:
+            return self.browser_window.create_tab(url=None, switch=True, load_default=False).page()
+        if window_type == QWebEnginePage.WebWindowType.WebBrowserBackgroundTab:
+            return self.browser_window.create_tab(url=None, switch=False, load_default=False).page()
         return self.browser_window.create_popup_page()
 
     def acceptNavigationRequest(self, url, nav_type, is_main_frame):
@@ -514,7 +574,7 @@ class PopupWindow(QMainWindow):
         super().__init__(browser_window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.browser_window = browser_window
-        self.setWindowTitle("Login")
+        self.setWindowTitle(APP_NAME)
         self.resize(1100, 800)
 
         self.browser = BrowserView(browser_window, self)
@@ -526,11 +586,13 @@ class PopupWindow(QMainWindow):
         page.linkHovered.connect(browser_window.handle_link_hovered)
         page.windowCloseRequested.connect(self.close)
 
+        self.browser.titleChanged.connect(self.update_title)
         self.browser.urlChanged.connect(self.update_title)
 
-    def update_title(self, url):
-        host = url.host() or url.toString()
-        self.setWindowTitle(f"Login - {host}")
+    def update_title(self, _value=None):
+        title = (self.browser.title() or "").strip()
+        host = self.browser.url().host() or self.browser.url().toString()
+        self.setWindowTitle(f"{title or host} — {APP_NAME}" if (title or host) else APP_NAME)
 
 
 class MiniBrowser(QMainWindow):
@@ -549,6 +611,8 @@ class MiniBrowser(QMainWindow):
         self.settings_data = load_settings()
         self.home_page = self.settings_data["home_page"]
         self.download_dir = self.settings_data["download_dir"]
+        self.bookmarks = clean_bookmarks(self.settings_data.get("bookmarks"))
+        self.bookmarks_bar_visible = True
 
         try:
             os.makedirs(self.download_dir, exist_ok=True)
@@ -608,7 +672,14 @@ class MiniBrowser(QMainWindow):
         self.create_actions()
         self.create_toolbar()
         self.create_menus()
+        self.refresh_bookmarks()
         self.create_tab(normalize_url(initial_url or self.home_page))
+
+    def closeEvent(self, event):
+        # Close owned child windows so they do not keep the profile lock alive after exit.
+        for window in list(self.popup_windows) + list(self.source_windows):
+            window.close()
+        super().closeEvent(event)
 
     def shutdown_profile(self):
         # Pages must be destroyed before their disk profile is flushed on exit.
@@ -646,6 +717,19 @@ class MiniBrowser(QMainWindow):
         self.home_action.setShortcut(QKeySequence("Alt+Home"))
         self.home_action.setToolTip("Home (Alt+Home)")
         self.home_action.triggered.connect(self.navigate_home)
+
+        self.bookmark_empty_icon = toolbar_icon("\ue734", QStyle.StandardPixmap.SP_DialogSaveButton)
+        self.bookmark_filled_icon = toolbar_icon("\ue735", QStyle.StandardPixmap.SP_DialogApplyButton, "#4d88ff")
+        self.bookmark_action = QAction(self.bookmark_empty_icon, "Bookmark This Page", self)
+        self.bookmark_action.setShortcut(QKeySequence("Ctrl+D"))
+        self.bookmark_action.setToolTip("Bookmark this page (Ctrl+D)")
+        self.bookmark_action.triggered.connect(self.toggle_current_bookmark)
+
+        self.toggle_bookmarks_bar_action = QAction("Show Bookmarks Bar", self)
+        self.toggle_bookmarks_bar_action.setCheckable(True)
+        self.toggle_bookmarks_bar_action.setChecked(True)
+        self.toggle_bookmarks_bar_action.setShortcut(QKeySequence("Ctrl+Shift+B"))
+        self.toggle_bookmarks_bar_action.toggled.connect(self.set_bookmarks_bar_visible)
 
         self.new_tab_action = QAction(toolbar_icon("\ue710", QStyle.StandardPixmap.SP_FileIcon), "New Tab", self)
         self.new_tab_action.setShortcut(QKeySequence("Ctrl+T"))
@@ -704,6 +788,7 @@ class MiniBrowser(QMainWindow):
         self.url_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.url_bar.returnPressed.connect(self.navigate_to_url)
         navbar.addWidget(self.url_bar)
+        navbar.addAction(self.bookmark_action)
 
         self.download_menu = QMenu(self)
         self.download_menu.setToolTipsVisible(True)
@@ -740,10 +825,18 @@ class MiniBrowser(QMainWindow):
         corner_layout.addStretch()
         self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
 
-        for action in (self.back_action, self.forward_action, self.reload_action, self.home_action):
+        for action in (self.back_action, self.forward_action, self.reload_action, self.home_action, self.bookmark_action):
             navbar.widgetForAction(action).setFixedSize(36, 36)
 
         self.navbar = navbar
+
+        self.addToolBarBreak()
+        self.bookmarks_bar = QToolBar("Bookmarks")
+        self.bookmarks_bar.setObjectName("BookmarksToolBar")
+        self.bookmarks_bar.setMovable(False)
+        self.bookmarks_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        self.bookmarks_bar.hide()
+        self.addToolBar(self.bookmarks_bar)
 
     def create_menus(self):
         file_menu = self.menuBar().addMenu("File")
@@ -758,6 +851,10 @@ class MiniBrowser(QMainWindow):
         view_menu.addSeparator()
         view_menu.addAction(self.focus_url_action)
         view_menu.addAction(self.downloads_action)
+
+        self.bookmarks_menu = self.menuBar().addMenu("Bookmarks")
+        self.bookmarks_menu.setToolTipsVisible(True)
+        self.remove_bookmark_menu = QMenu("Remove Bookmark", self)
 
         settings_menu = self.menuBar().addMenu("Settings")
         settings_menu.addAction(self.home_action)
@@ -791,7 +888,7 @@ class MiniBrowser(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def create_tab(self, url=None, switch=True):
+    def create_tab(self, url=None, switch=True, load_default=True):
         browser = BrowserView(self, self.tabs)
         page = DownloadPage(self, self.profile, browser)
         browser.setPage(page)
@@ -808,7 +905,8 @@ class MiniBrowser(QMainWindow):
         browser.loadStarted.connect(lambda view=browser: self.tab_load_started(view))
         browser.loadProgress.connect(lambda value, view=browser: self.tab_load_progress(view, value))
         browser.loadFinished.connect(lambda ok, view=browser: self.tab_load_finished(view, ok))
-        browser.setUrl(QUrl(normalize_url(url or self.home_page)))
+        if url or load_default:
+            browser.setUrl(QUrl(normalize_url(url or self.home_page)))
         return browser
 
     def current_browser(self):
@@ -839,6 +937,7 @@ class MiniBrowser(QMainWindow):
         self.reload_action.setIcon(self.stop_icon if loading else self.reload_icon)
         self.reload_action.setText("Stop" if loading else "Reload")
         self.reload_action.setToolTip("Stop loading (Esc)" if loading else "Reload page (F5, Ctrl+R)")
+        self.update_bookmark_button()
 
     def reload_or_stop(self):
         browser = self.current_browser()
@@ -908,6 +1007,7 @@ class MiniBrowser(QMainWindow):
     def configure_settings(self, settings):
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
         # Let the page intercept auth redirects; external apps still require approval.
@@ -929,6 +1029,7 @@ class MiniBrowser(QMainWindow):
 
     def update_url(self, url):
         self.url_bar.setText(url.toString())
+        self.url_bar.setCursorPosition(0)
 
     def show_status_message(self, text, timeout=4000):
         try:
@@ -952,7 +1053,7 @@ class MiniBrowser(QMainWindow):
             os.makedirs(self.download_dir, exist_ok=True)
             download.setDownloadDirectory(self.download_dir)
             # Qt chooses a unique name in this directory; overriding it overwrites files.
-            filename = download.downloadFileName()
+            filename = download.downloadFileName() or filename
             # Requests accepted in the same event loop can precede Qt's file creation.
             reserved = {
                 os.path.normcase(os.path.join(item.downloadDirectory(), item.downloadFileName()))
@@ -1160,16 +1261,129 @@ class MiniBrowser(QMainWindow):
         )
 
     def persist_user_settings(self):
-        settings = dict(self.settings_data, home_page=self.home_page, download_dir=self.download_dir)
+        settings = dict(
+            self.settings_data,
+            home_page=self.home_page,
+            download_dir=self.download_dir,
+            bookmarks=list(self.bookmarks),
+        )
         try:
             save_settings(settings)
         except OSError as error:
             self.home_page = self.settings_data["home_page"]
             self.download_dir = self.settings_data["download_dir"]
+            self.bookmarks = clean_bookmarks(self.settings_data.get("bookmarks"))
+            if hasattr(self, "bookmarks_bar"):
+                self.refresh_bookmarks()
             QMessageBox.warning(self, "Settings not saved", str(error))
             return False
         self.settings_data = settings
         return True
+
+    def find_bookmark_index(self, url):
+        return next((i for i, item in enumerate(self.bookmarks) if item["url"] == url), -1)
+
+    def update_bookmark_button(self):
+        browser = self.tabs.currentWidget()
+        url = browser.url() if browser is not None else QUrl()
+        url_str = url.toString() if url.isValid() else ""
+        can_bookmark = bool(url_str) and url.scheme().lower() in BOOKMARK_SCHEMES
+        bookmarked = can_bookmark and self.find_bookmark_index(url_str) >= 0
+        self.bookmark_action.setEnabled(can_bookmark)
+        self.bookmark_action.setIcon(self.bookmark_filled_icon if bookmarked else self.bookmark_empty_icon)
+        self.bookmark_action.setText("Remove This Bookmark" if bookmarked else "Bookmark This Page")
+        self.bookmark_action.setToolTip("Remove bookmark (Ctrl+D)" if bookmarked else "Bookmark this page (Ctrl+D)")
+
+    def toggle_current_bookmark(self):
+        browser = self.current_browser()
+        url = browser.url()
+        url_str = url.toString()
+        if not url.isValid() or url.scheme().lower() not in BOOKMARK_SCHEMES:
+            return
+        index = self.find_bookmark_index(url_str)
+        if index >= 0:
+            removed = self.bookmarks.pop(index)
+            if self.persist_user_settings():
+                self.refresh_bookmarks()
+                self.show_status_message(f"Removed bookmark: {removed['title']}")
+            return
+        title = (browser.title() or "").strip() or url.host() or url_str
+        self.bookmarks.append({"title": title, "url": url_str})
+        if self.persist_user_settings():
+            self.refresh_bookmarks()
+            self.show_status_message(f"Bookmarked: {title}")
+
+    def remove_bookmark(self, url_str):
+        index = self.find_bookmark_index(url_str)
+        if index < 0:
+            return
+        removed = self.bookmarks.pop(index)
+        if self.persist_user_settings():
+            self.refresh_bookmarks()
+            self.show_status_message(f"Removed bookmark: {removed['title']}")
+
+    def rename_bookmark(self, url_str):
+        index = self.find_bookmark_index(url_str)
+        if index < 0:
+            return
+        current = self.bookmarks[index]
+        title, accepted = QInputDialog.getText(self, "Rename Bookmark", "Bookmark title:", text=current["title"])
+        title = title.strip()
+        if not accepted or not title or title == current["title"]:
+            return
+        self.bookmarks[index] = {"title": title, "url": url_str}
+        if self.persist_user_settings():
+            self.refresh_bookmarks()
+
+    def set_bookmarks_bar_visible(self, visible):
+        self.bookmarks_bar_visible = bool(visible)
+        self.bookmarks_bar.setVisible(self.bookmarks_bar_visible and bool(self.bookmarks))
+
+    def show_bookmark_context_menu(self, button, url_str, pos):
+        menu = QMenu(self)
+        menu.addAction("Open in New Tab", lambda: self.create_tab(url_str))
+        menu.addAction("Rename...", lambda: self.rename_bookmark(url_str))
+        menu.addAction("Delete", lambda: self.remove_bookmark(url_str))
+        menu.exec(button.mapToGlobal(pos))
+        menu.deleteLater()
+
+    def refresh_bookmarks(self):
+        self.bookmarks_menu.clear()
+        self.bookmarks_menu.addAction(self.bookmark_action)
+        self.bookmarks_menu.addAction(self.toggle_bookmarks_bar_action)
+        self.bookmarks_menu.addSeparator()
+
+        self.remove_bookmark_menu.clear()
+        self.bookmarks_bar.clear()
+        metrics = self.fontMetrics()
+        if not self.bookmarks:
+            empty = self.bookmarks_menu.addAction("No bookmarks yet")
+            empty.setEnabled(False)
+        else:
+            for item in self.bookmarks:
+                title, url_str = item["title"], item["url"]
+                menu_label = metrics.elidedText(title, Qt.TextElideMode.ElideRight, 280).replace("&", "&&")
+                action = self.bookmarks_menu.addAction(menu_label)
+                action.setToolTip(f"{title}\n{url_str}")
+                action.triggered.connect(lambda checked=False, u=url_str: self.current_browser().setUrl(QUrl(u)))
+
+                remove_action = self.remove_bookmark_menu.addAction(menu_label)
+                remove_action.triggered.connect(lambda checked=False, u=url_str: self.remove_bookmark(u))
+
+                button = BookmarkButton(lambda u=url_str: self.create_tab(u, switch=False), self.bookmarks_bar)
+                button.setText(metrics.elidedText(title, Qt.TextElideMode.ElideRight, 150).replace("&", "&&"))
+                button.setToolTip(f"{title}\n{url_str}")
+                button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                button.clicked.connect(lambda checked=False, u=url_str: self.current_browser().setUrl(QUrl(u)))
+                button.customContextMenuRequested.connect(
+                    lambda pos, b=button, u=url_str: self.show_bookmark_context_menu(b, u, pos)
+                )
+                self.bookmarks_bar.addWidget(button)
+            self.bookmarks_menu.addSeparator()
+            self.bookmarks_menu.addMenu(self.remove_bookmark_menu)
+
+        self.bookmarks_bar.setVisible(self.bookmarks_bar_visible and bool(self.bookmarks))
+        self.update_bookmark_button()
 
     def set_current_page_as_home(self):
         current_url = self.current_browser().url().toString()

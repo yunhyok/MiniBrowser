@@ -100,12 +100,30 @@ class SettingsTests(unittest.TestCase):
             expected = {
                 "home_page": "https://example.com/",
                 "download_dir": os.path.join(temp_dir, "downloads"),
+                "bookmarks": [
+                    {"title": "Example & Docs", "url": "https://example.com/docs"},
+                ],
             }
 
             mini_browser.save_settings(expected, path)
             actual = mini_browser.load_settings(path)
 
             self.assertEqual(actual, expected)
+
+    def test_clean_bookmarks_filters_invalid_and_duplicate_entries(self):
+        cleaned = mini_browser.clean_bookmarks([
+            {"title": "  Google  ", "url": "https://www.google.com/"},
+            {"title": "Duplicate", "url": "https://www.google.com/"},
+            {"title": "", "url": "https://photos.google.com/"},
+            {"title": "Bad scheme", "url": "javascript:alert(1)"},
+            {"title": "Null byte", "url": "https://example.com/\x00bad"},
+            "not-a-dict",
+            {"title": "Missing url"},
+        ])
+        self.assertEqual(cleaned, [
+            {"title": "Google", "url": "https://www.google.com/"},
+            {"title": "photos.google.com", "url": "https://photos.google.com/"},
+        ])
 
     def test_invalid_settings_are_normalized_to_defaults(self):
         with tempfile.TemporaryDirectory() as temp_dir:

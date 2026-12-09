@@ -40,11 +40,11 @@ jobs:
         run: |
           New-Item -ItemType Directory release-assets -Force | Out-Null
           Copy-Item dist/MiniBrowserSetup.exe release-assets/
-          Copy-Item dist/MiniBrowser-0.2.5-portable.zip release-assets/
+          Copy-Item dist/MiniBrowser-0.2.6-portable.zip release-assets/
           Get-ChildItem release-assets -File | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content release-assets/SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: MiniBrowser-0.2.5-installers
+          name: MiniBrowser-0.2.6-installers
           path: release-assets/*
           if-no-files-found: error
       - name: Publish new patch release
@@ -53,6 +53,6 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         shell: pwsh
         run: |
-          if ($env:RELEASE_TAG -cne 'v0.2.5') { throw 'release_tag must match the source version.' }
+          if ($env:RELEASE_TAG -cne 'v0.2.6') { throw 'release_tag must match the source version.' }
           gh release create $env:RELEASE_TAG (Get-ChildItem release-assets -File).FullName --target $env:GITHUB_SHA --title "MiniBrowser $env:RELEASE_TAG" --generate-notes
           if ($LASTEXITCODE -ne 0) { throw 'Release failed.' }
