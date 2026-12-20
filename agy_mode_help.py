@@ -5,12 +5,12 @@ from PyQt6.QtWidgets import QWidget
 
 from agy_widgets import box, label
 
-# English titles match the names exposed by Antigravity ACP.
+# English titles match the CLI modes or sandbox policies.
 MODE_HELP = {
     "default": (
         "기본", "Default",
-        "권한 설정에 따라 파일 변경이나 명령 실행 전에\n승인을 요청합니다. 허용된 작업은 바로 실행됩니다.",
-        "앱의 Request Review와 비슷합니다.",
+        "권한 설정에 따라 파일 변경 전 승인을 요청합니다.\n임시 폴더나 허용된 경로에서는 바로 저장될 수 있습니다.",
+        "앱의 Request Review와 비슷합니다. 명령은 별도 권한을 따릅니다.",
     ),
     "accept-edits": (
         "편집 허용", "Accept edits",
@@ -26,6 +26,16 @@ MODE_HELP = {
         "자동", "Auto",
         "파일 편집과 안전하다고 판단한 명령을 허용합니다.\n위험한 작업은 먼저 승인을 요청합니다.",
         "",
+    ),
+    "codex-read": (
+        "읽기 전용", "Read-only",
+        "Codex가 파일을 읽고 분석합니다.\n파일 쓰기와 추가 권한 요청은 차단합니다.",
+        "파일을 바꾸려면 폴더 편집을 선택하세요.",
+    ),
+    "codex-write": (
+        "폴더 편집", "Workspace write",
+        "프로젝트 안에서 파일 생성·수정·삭제와 명령 실행이\n가능합니다. 일부 변경은 승인 없이 저장됩니다.",
+        "CLI가 승인을 요청하면 내용을 확인하고 한 번만 허용할 수 있습니다.",
     ),
 }
 

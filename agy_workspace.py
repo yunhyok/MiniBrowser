@@ -47,18 +47,20 @@ def allow_close(owner, chats):
         lines.append(f"진행 중인 작업 {jobs}개에 중지를 요청합니다. 이미 적용된 변경은 유지됩니다.")
     if drafts:
         lines.append(f"보내지 않은 메시지 또는 첨부가 있는 대화 {drafts}개가 닫힙니다. 초안은 사라집니다.")
-    return confirm(owner, "Antigravity 닫기", "\n\n".join(lines), "닫기")
+    return confirm(owner, f"{owner.provider} 닫기", "\n\n".join(lines), "닫기")
 
 
 class Workspace(QWidget):
     changed = pyqtSignal()
 
-    def __init__(self, root, sessions, client_factory=AcpClient):
+    def __init__(self, root, sessions, client_factory=AcpClient, identity=None):
         super().__init__()
         self.root = root
+        self.identity = identity
         self.sessions = sessions
         self.name = Path(root).name or root
         self.factory = client_factory
+        self.provider = getattr(client_factory, "provider", "Antigravity")
         self.client = None
         self.closed = False
         self.chats = []
@@ -85,8 +87,8 @@ class Workspace(QWidget):
         layout = box(self.cover, (18, 18, 18, 18), 12)
         layout.addStretch()
         center = Qt.AlignmentFlag.AlignHCenter
-        layout.addWidget(symbol("mark", 54), 0, center)
-        self.headline = label("Antigravity 연결 중…", "Title")
+        layout.addWidget(symbol(getattr(self.factory, "glyph", "mark"), 54, "#8fc1ff"), 0, center)
+        self.headline = label(f"{self.provider} 연결 중…", "Title")
         layout.addWidget(self.headline, 0, center)
         self.info = label("", "Caption", True)
         self.info.setMaximumWidth(540)
@@ -153,11 +155,12 @@ class Workspace(QWidget):
 
     def _connect(self):
         self.client = self.factory(self.root, self)
+        self.client.identity = self.identity
         self.client.ready.connect(self._ready)
         self.client.failed.connect(self._failed)
         self.client.updated.connect(self._update)
         self.client.permission.connect(self._permission)
-        self.headline.setText("Antigravity 연결 중…")
+        self.headline.setText(f"{self.provider} 연결 중…")
         self.info.setText("선택한 프로젝트에서 로컬 CLI를 시작합니다.")
         self.connection.setText("연결 중…")
         self.retry.hide()
@@ -188,7 +191,7 @@ class Workspace(QWidget):
     def _ready(self):
         if self.closed:
             return
-        self.connection.setText(f"●   agy {self.client.version}  ·  연결됨")
+        self.connection.setText(f"●   {self.client.cli} {self.client.version}  ·  연결됨")
         self.refresh_history()
         if self.current():
             self._reload(self.current())
@@ -341,7 +344,9 @@ class Workspace(QWidget):
         if not self.client or not self.client.connected:
             return
         for chat in self.chats:
-            if (chat.ready or chat.loading) and not chat.has_turn and not draft(chat) and not chat.turns:
+            if self.provider == "Codex" and chat.ready and chat.options.get("mode", ("",))[0] != "codex-read":
+                continue
+            if (chat.ready or chat.loading) and not chat.has_turn and not draft(chat) and not chat.turns and not chat.setting:
                 self.activate(chat)
                 return
         self.open_chat()
@@ -358,9 +363,23 @@ class Workspace(QWidget):
         if not self.client.connected:
             self.reconnect()
             return
-        self.open_chat(chat.sid, replace=chat)
+        if self.provider != "Codex":
+            self.open_chat(chat.sid, replace=chat)
+            return
 
-    def open_chat(self, sid="", *, fork=False, replace=None):
+        # Codex returns history with the reply. Keep the previous transcript until it arrives.
+        sid = chat.sid if chat.has_turn else ""
+        chat.loading = True
+        chat.alert.hide()
+        chat.changed.emit()
+
+        def resumed(result):
+            if chat in self.chats and not self.closed:
+                self.open_chat(sid, replace=chat, preloaded=result)
+
+        self.client.open_session(resumed, chat.offline, sid)
+
+    def open_chat(self, sid="", *, fork=False, replace=None, preloaded=None):
         if not self.client.connected:
             return
         live = self.lookup(sid)
@@ -371,6 +390,8 @@ class Workspace(QWidget):
         if fork:
             title = "분기 · " + (live.title if live else title)
         chat = Conversation(self.client, "" if fork else sid, title)
+        chat.has_turn = bool(sid or fork)
+        activate = not replace or replace is self.current()
         if replace:
             chat.composer.edit.setPlainText(replace.composer.edit.toPlainText())
             for file in replace.composer.files:
@@ -381,7 +402,8 @@ class Workspace(QWidget):
         chat.changed.connect(self._refresh_view)
         chat.reloadRequested.connect(lambda: self._reload(chat))
         chat.reviewRequested.connect(lambda section: self.show_review(section))
-        self.activate(chat)
+        if activate:
+            self.activate(chat)
 
         def loaded(result):
             actual = result.get("sessionId", chat.sid)
@@ -403,7 +425,10 @@ class Workspace(QWidget):
         def fail(message):
             chat.offline(message)
 
-        self.client.open_session(loaded, fail, sid, fork)
+        if preloaded is not None:
+            loaded(preloaded)
+        else:
+            self.client.open_session(loaded, fail, sid, fork)
 
     def _remove(self, chat):
         self.chats.remove(chat)

@@ -121,8 +121,9 @@ class RichText(QTextBrowser):
 class Message(QFrame):
     quoteRequested = pyqtSignal(str, str)
 
-    def __init__(self, role, ident):
+    def __init__(self, role, ident, provider="Antigravity", glyph="mark"):
         super().__init__()
+        self.provider = provider
         self.role, self.ident, self.source = role, ident, ""
         user = role == "user"
         if user:
@@ -130,8 +131,8 @@ class Message(QFrame):
         layout = box(self, (14, 6, 14, 12) if user else (5, 0, 5, 2), 3)
         header = row(space=6)
         if not user:
-            header.addWidget(symbol("mark", 22))
-        header.addWidget(label("나" if user else "Antigravity", "Caption" if user else "Strong"))
+            header.addWidget(symbol(glyph, 22, "#8fc1ff"))
+        header.addWidget(label("나" if user else provider, "Caption" if user else "Strong"))
         header.addStretch()
         self.quote = tool("chat", "선택한 부분을 대화에 인용", self.quote_text, size=15)
         self.quote.hide()
@@ -142,7 +143,7 @@ class Message(QFrame):
         self.body = RichText()
         self.body.copyAvailable.connect(self.quote.setVisible)
         layout.addWidget(self.body)
-        self.body.setAccessibleName("요청" if user else "Antigravity 답변")
+        self.body.setAccessibleName("요청" if user else f"{provider} 답변")
         self.paint_timer = QTimer(self)
         self.paint_timer.setSingleShot(True)
         self.paint_timer.timeout.connect(self.paint_text)
@@ -164,7 +165,7 @@ class Message(QFrame):
     def quote_text(self):
         text = self.body.textCursor().selectedText().replace("\u2029", "\n")
         if text:
-            self.quoteRequested.emit("내 요청" if self.role == "user" else "Antigravity 답변", text)
+            self.quoteRequested.emit("내 요청" if self.role == "user" else f"{self.provider} 답변", text)
 
     def copy_text(self):
         QApplication.clipboard().setText(self.source)
@@ -227,6 +228,7 @@ class PermissionCard(QFrame):
         super().__init__()
         self.setObjectName("Permission")
         self.ident = None
+        self.pressed_ident = None
         layout = box(self, (12, 9, 12, 9), 6)
         top = row()
         top.addWidget(label("승인 요청", "Warning"))
@@ -247,12 +249,16 @@ class PermissionCard(QFrame):
         bottom.addStretch()
         self.deny = button("거부", lambda: self.choose("reject_once"))
         self.allow = button("이번만 허용", lambda: self.choose("allow_once"), primary=True)
+        self.deny.pressed.connect(self._pressed)
+        self.allow.pressed.connect(self._pressed)
         bottom.addWidget(self.deny)
         bottom.addWidget(self.allow)
         layout.addLayout(bottom)
         self.hide()
 
     def present(self, ident, params, count):
+        if self.ident != ident:
+            self.pressed_ident = None
         self.ident = ident
         data = params.get("toolCall") or {}
         self.heading.setText(label_text(data.get("title", "작업 승인"), 800))
@@ -289,7 +295,13 @@ class PermissionCard(QFrame):
         dialog.exec()
         dialog.deleteLater()
 
+    def _pressed(self):
+        self.pressed_ident = self.ident
+
     def choose(self, kind):
+        # A CLI may resolve a request while the user is holding the button down.
+        if self.pressed_ident != self.ident:
+            return
         ident, self.ident = self.ident, None
         if ident is not None:
             self.hide()
@@ -301,8 +313,9 @@ class Transcript(QScrollArea):
     inspectChange = pyqtSignal(str)
     hasContent = pyqtSignal()
 
-    def __init__(self):
+    def __init__(self, provider="Antigravity", glyph="mark"):
         super().__init__()
+        self.provider, self.glyph = provider, glyph
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -362,7 +375,7 @@ class Transcript(QScrollArea):
         if not isinstance(text, str) or not text:
             return
         if not isinstance(self.last, Message) or self.last.role != role or (ident and self.last.ident != ident):
-            self.add(Message(role, ident))
+            self.add(Message(role, ident, self.provider, self.glyph))
             self.last.quoteRequested.connect(self.quoteRequested)
         self.last.append_text(text)
 
@@ -382,6 +395,8 @@ class Transcript(QScrollArea):
             self.add(card)
             self.tools[key] = card
         card.update_card(data)
+        if "codexChanges" in data:
+            card.changes.setVisible(bool(data["codexChanges"]))
         for item in object_list(data.get("content")):
             if item.get("type") == "diff":
                 card.changes.show()
@@ -391,7 +406,7 @@ class Transcript(QScrollArea):
         for i in range(self.items.count()):
             item = self.items.itemAt(i).widget()
             if isinstance(item, Message):
-                role = "나" if item.role == "user" else "Antigravity"
+                role = "나" if item.role == "user" else self.provider
                 parts.append(f"## {role}\n\n{item.source}")
             elif isinstance(item, ToolCard):
                 parts.append(f"- {item.caption.full} ({item.status.text()})")

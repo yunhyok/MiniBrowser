@@ -1,8 +1,9 @@
-"""One Antigravity conversation, with its own draft, activity and review panel."""
+"""One CLI conversation, with its own draft, activity and review panel."""
 import time
 from uuid import uuid4
 
 from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -17,7 +18,7 @@ from agy_client import label_text, object_list, supported_options
 from agy_composer import Composer
 from agy_review import ReviewPanel
 from agy_transcript import PermissionCard, Transcript
-from agy_widgets import ElideLabel, box, button, label, row, symbol, tool
+from agy_widgets import ElideLabel, box, button, icon, label, row, symbol, tool
 
 
 def examples():
@@ -43,6 +44,7 @@ class Conversation(QWidget):
         self.cancelling = False
         self.pending = {}
         self.turns = 0
+        self.sending = None
         self.setting = ""
         self.activity = "대화 준비 중"
         self.started_at = 0
@@ -70,7 +72,7 @@ class Conversation(QWidget):
         center = box(self.center, space=0)
         self.body = QStackedWidget()
         self.body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.thread = Transcript()
+        self.thread = Transcript(client.provider, client.glyph)
         self.thread.inspectChange.connect(self._show_change)
         self.thread.quoteRequested.connect(self.quote)
         self.body.addWidget(self._intro())
@@ -98,6 +100,9 @@ class Conversation(QWidget):
         self.alert.hide()
 
         self.composer = Composer(client.root)
+        self.composer.edit.setAccessibleName(f"{client.provider} 메시지")
+        if client.provider == "Codex":
+            self.composer.edit.setPlaceholderText("Codex에 작업을 요청하세요.  Shift + Enter 줄바꿈")
         self.composer.capabilities = client.caps.get("promptCapabilities") or {}
         self.composer.submitted.connect(self.send)
         self.composer.cancel.connect(self.cancel)
@@ -130,6 +135,7 @@ class Conversation(QWidget):
         self.controls_box.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         center.addWidget(self.controls_box)
         self.controls.installEventFilter(self)
+        self.body.installEventFilter(self)
         self.setFocusProxy(self.composer.edit)
         self.ticker = QTimer(self)
         self.ticker.setInterval(1000)
@@ -147,16 +153,20 @@ class Conversation(QWidget):
         layout = box(content, (10, 12, 10, 12), 10)
         middle = Qt.AlignmentFlag.AlignHCenter
         layout.addStretch(3)
-        layout.addWidget(symbol("mark", 54), 0, middle)
+        self.intro_mark = symbol(self.client.glyph, 54, "#8fc1ff")
+        layout.addWidget(self.intro_mark, 0, middle)
         layout.addWidget(label("어떤 작업을 시작할까요?", "Title"), 0, middle)
-        desc = label("프로젝트의 파일을 읽고 수정하거나 실행 결과를 확인할 수 있습니다.", "Caption", True)
+        self.intro_note = desc = label("파일을 검토하거나 프로젝트의 변경을 요청하세요.", "Caption", True)
+        desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(desc)
         layout.addSpacing(9)
         samples = row()
         samples.addStretch()
+        self.examples = []
         for name, title, prompt in examples():
             sample = button(title, lambda _, text=prompt: self.populate(text), name)
+            self.examples.append((name, sample))
             sample.setToolTip(prompt)
             samples.addWidget(sample)
         samples.addStretch()
@@ -204,7 +214,12 @@ class Conversation(QWidget):
         self._fit_controls()
 
     def eventFilter(self, obj, event):
-        if obj is self.controls and event.type() == QEvent.Type.LayoutRequest:
+        if obj is self.body and event.type() == QEvent.Type.Resize:
+            self.intro_mark.setVisible(self.body.height() >= 218)
+            self.intro_note.setVisible(self.body.height() >= 157)
+            for name, sample in self.examples:
+                sample.setIcon(icon(name) if self.body.width() >= 374 else QIcon())
+        elif obj is self.controls and event.type() == QEvent.Type.LayoutRequest:
             self._fit_controls()
         return super().eventFilter(obj, event)
 
@@ -233,6 +248,8 @@ class Conversation(QWidget):
     def opened(self, result):
         # Focus belongs to Workspace.activate. A delayed reply must not take
         # it back from the address bar or another control.
+        for event in object_list(result.get("history")):
+            self.update_event(event)
         self.ready = True
         self.loading = False
         self.options = supported_options(result)
@@ -242,6 +259,7 @@ class Conversation(QWidget):
 
     def offline(self, reason):
         self.loading = self.ready = self.cancelling = False
+        self.sending = None
         self.setting = ""
         self.turns = 0
         self.pending.clear()
@@ -268,12 +286,15 @@ class Conversation(QWidget):
         else:
             modes = self.options.get("mode")
             mode = modes[0] if modes else ""
-            message = {"plan": "계획 모드", "auto": "자동 모드 · 일부 명령 자동 승인",
+            message = {"default": "기본   ·   권한 규칙에 따라 변경 전 승인 요청",
+                       "plan": "계획 모드", "auto": "자동 모드 · 일부 명령 자동 승인",
+                       "codex-read": "읽기 전용   ·   Codex 파일 쓰기 차단",
+                       "codex-write": "폴더 편집   ·   CLI가 요청할 때 승인",
                        "accept-edits": "편집 허용 · 파일 변경 자동 적용"}.get(mode, "로컬 작업   ·   CLI 권한 규칙 적용")
         self.state.setText(message)
 
     def _sync(self):
-        self.composer.set_state(self.ready and not self.cancelling and not self.pending,
+        self.composer.set_state(self.ready and not self.cancelling and not self.pending and self.sending is None,
                                 bool(self.turns), self.cancelling, self.setting)
         if self.turns:
             self.ticker.start()
@@ -300,11 +321,10 @@ class Conversation(QWidget):
             done({})
             self.warn(reason)
 
-        self.client.request("session/set_config_option", {
-            "sessionId": self.sid, "configId": key, "value": value}, done, failure)
+        self.client.configure(self.sid, key, value, done, failure)
 
     def send(self):
-        if not self.ready or self.cancelling or self.pending or self.setting:
+        if not self.ready or self.cancelling or self.pending or self.setting or self.sending is not None:
             return
         try:
             blocks, display = self.composer.payload()
@@ -317,17 +337,33 @@ class Conversation(QWidget):
             self.started_at = time.monotonic()
         self.activity = "응답 대기 중"
         self.turns += 1
+        self.sending = token = object()
+        draft = self.composer.edit.toPlainText()
+        files = list(self.composer.files)
         self.alert.hide()
         self._sync()
-        if not self.client.prompt(self.sid, blocks, self.done, self.prompt_error):
-            return
+
+        def accepted():
+            if self.sending is not token:
+                return
+            self.sending = None
+            self._sent(display, draft, files)
+
+        def failed(reason):
+            if self.sending is token:
+                self.sending = None
+            self.prompt_error(reason)
+
+        self.client.prompt(self.sid, blocks, self.done, failed, accepted)
+
+    def _sent(self, display, draft, files):
         if not self.has_turn:
             self.title = label_text(display, 100) or self.title
         self.has_turn = True
         self.thread.message("user", display, uuid4().hex)
         self.thread.bottom()
-        self.composer.clear()
-        self._fit_controls()
+        self.composer.clear_sent(draft, files)
+        self._sync()
         self.changed.emit()
 
     def _finish(self):
@@ -398,6 +434,8 @@ class Conversation(QWidget):
         self.changed.emit()
 
     def _proposals(self, data):
+        if "codexChanges" in data and isinstance(data.get("toolCallId"), str):
+            self.diff.setVisible(self.review.set_codex_changes(object_list(data["codexChanges"]), data["toolCallId"]))
         for item in object_list(data.get("content")):
             if item.get("type") == "diff" and isinstance(item.get("path"), str):
                 old = item.get("oldText")
@@ -419,11 +457,17 @@ class Conversation(QWidget):
             self.thread.message("agent" if agent else "user", val, data.get("messageId"))
             self.has_turn = True
             self.activity = "답변 작성 중"
+        elif kind == "permission_resolved":
+            self.pending.pop(data["requestId"], None)
+            self._next_request()
         elif kind == "agent_thought_chunk":
             self.activity = "검토 중"
         elif kind in ("tool_call", "tool_call_update"):
             self.thread.tool_update(data)
             self._proposals(data)
+            if (not self.loading and data.get("status") == "completed"
+                    and (data.get("codexChanges") or data.get("kind") == "edit")):
+                self.review.files_changed()
             self.activity = label_text(data.get("title")) or "도구 실행 중"
         elif kind == "plan":
             self.review.set_plan(object_list(data.get("entries")))
@@ -450,7 +494,8 @@ class Conversation(QWidget):
         if not text:
             self.warn("저장할 대화가 없습니다.")
             return
-        name, _ = QFileDialog.getSaveFileName(self, "화면에 표시된 대화 저장", "Antigravity.md", "Markdown (*.md)")
+        name, _ = QFileDialog.getSaveFileName(self, "화면에 표시된 대화 저장",
+                                              f"{self.client.provider}.md", "Markdown (*.md)")
         if name:
             try:
                 with open(name, "w", encoding="utf-8") as stream:

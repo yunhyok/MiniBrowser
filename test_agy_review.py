@@ -1,9 +1,11 @@
-"""Antigravity side panel. All data is synthetic and local."""
+"""Antigravity and Codex review panel. All data is synthetic and local."""
 
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PyQt6.QtCore import QEvent, Qt
@@ -143,7 +145,9 @@ class ReviewTest(unittest.TestCase):
     def test_cli_absolute_diff_compares_inside_project_only(self):
         target = self.root / "작업 결과.txt"
         target.write_bytes(b"after\n")
+        self.panel.add_diff(str(target), "before", "after", "1")
         self.panel.add_diff("/" + target.as_posix(), "before\n", "after\n", "1")
+        self.assertEqual(len(self.panel._diffs), 1)
         self.show("diff")
         self.panel.compare.click()
         self.assertEqual(self.panel._diff_note.text(), "현재 디스크 파일과 제안 내용이 일치합니다.")
@@ -257,6 +261,177 @@ class ReviewTest(unittest.TestCase):
             panel.add_diff("a", None, "x", str(idx))
         panel.select_section("diff")
         self.assertEqual(panel.changes.count(), 128)
+
+    def test_codex_add_delete_are_full_files_and_never_write(self):
+        panel = self.panel
+        path = self.root / "본문.txt"
+        path.write_bytes(b"first\nsecond\n")
+        entry = {"path": str(path), "kind": {"type": "add"}, "diff": "first\n"}
+        with patch.object(review, "read_text", side_effect=AssertionError("unexpected file read")):
+            panel.add_codex_change(entry, "create")
+            self.show("diff")
+            panel.add_codex_change(dict(entry, diff="first\nsecond\n"), "create")
+            panel.select_change("create")
+            self.assertEqual(panel.changes.count(), 1)
+            self.assertIn("추가", panel.changes.currentItem().text())
+            self.assertIn("+second", panel._diff_preview.editor.toPlainText())
+        panel.compare.click()
+        self.assertIn("일치", panel._diff_note.text())
+        panel.add_codex_change(dict(entry, kind={"type": "delete"}), "delete")
+        panel.select_change("delete")
+        self.assertIn("삭제", panel.changes.currentItem().text())
+        self.assertIn("-first", panel._diff_preview.editor.toPlainText())
+        with patch.object(panel, "_enlarge") as dialog:
+            panel.compare.click()
+            self.assertIn("-second", dialog.call_args.args[2])
+        self.assertEqual(path.read_bytes(), b"first\nsecond\n")
+        path.unlink()
+        panel.compare.click()
+        self.assertIn("삭제 제안과 일치", panel._diff_note.text())
+        self.assertFalse(path.exists())
+        self.root.rmdir()
+        panel.compare.click()
+        self.assertNotIn("일치", panel._diff_note.text())
+
+    def test_codex_update_compares_only_post_image_ranges(self):
+        panel = self.panel
+        target = self.root / "sample.py"
+        target.write_bytes(b"elsewhere\r\nnew\r\nextra\r\ncontext\r\nuntouched\r\ntail\r\n")
+        body = ("--- ../never-read\n+++ //host/share\n"
+                "@@ -2,2 +2,3 @@ test\n-old\n+new\n+extra\n context\n"
+                "@@ -5 +6 @@\n-before\n+tail\n")
+        with patch.object(review, "read_text", side_effect=AssertionError("read before user request")):
+            panel.add_codex_change({"kind": {"type": "update", "move_path": None},
+                                    "diff": body, "path": target.name}, "edit")
+            self.show("diff")
+            self.assertEqual(panel._diff_preview.editor.toPlainText(), body)
+        with patch.object(panel, "_enlarge") as dialog:
+            panel.compare.click()
+            self.assertIn("변경 구간", panel._diff_note.text())
+            self.assertIn("일치", panel._diff_note.text())
+            self.assertNotIn("전체", panel._diff_note.text())
+            dialog.assert_not_called()
+            note = panel._diff_note.text()
+            panel.add_codex_change({"path": "other", "kind": {"type": "add"}, "diff": ""}, "create")
+            panel.select_section("diff")
+            self.assertEqual(panel._diff_note.text(), note)
+            contents = b"elsewhere\nnew\nextra\ncontext\nuntouched\noriginal\n"
+            target.write_bytes(contents)
+            panel.compare.click()
+            comparison = dialog.call_args.args[2]
+            self.assertIn("-original", comparison)
+            self.assertIn("+tail", comparison)
+            self.assertNotIn("untouched", comparison)
+            self.assertIn("다릅니다", panel._diff_note.text())
+            self.assertEqual(target.read_bytes(), contents)
+        panel.select_change("expired")
+        self.assertFalse(panel.compare.isEnabled())
+        self.assertTrue(panel._diff_preview.isHidden())
+        panel.select_change("edit")
+        self.assertTrue(panel.compare.isEnabled())
+        self.assertFalse(panel._diff_preview.isHidden())
+
+    def test_codex_move_compares_destination_and_marks_missing_newline(self):
+        panel = self.panel
+        path = self.root / "도착.txt"
+        path.write_bytes(b"added")
+        patch_text = "@@ -0,0 +1 @@\n+added\n\\ No newline at end of file\n"
+        panel.add_codex_change({"path": "원본.txt", "kind": {"type": "update", "move_path": str(path)},
+                                "diff": patch_text}, "move")
+        self.show("diff")
+        self.assertIn("원본.txt → 도착.txt", panel.changes.currentItem().text())
+        with patch.object(panel, "_enlarge") as dialog:
+            panel.compare.click()
+            self.assertIn("이동 대상", panel._diff_note.text())
+            self.assertIn("변경 구간", panel._diff_note.text())
+            self.assertIn("일치", panel._diff_note.text())
+            dialog.assert_not_called()
+            path.write_bytes(b"added\n")
+            panel.compare.click()
+            self.assertIn("줄 바꿈 없음", dialog.call_args.args[2])
+        path.unlink()
+        panel.compare.click()
+        self.assertNotIn("일치", panel._diff_note.text())
+
+    def test_codex_incomplete_or_oversize_patches_cannot_report_match(self):
+        panel = self.panel
+        self.show("diff")
+        cases = ("", "only text", "@@ -1 +1 @@\n-old\n", "@@ -1 +1,2 @@\n-old\n+new\n",
+                 "@@ -1 +0,0 @@\n-old\n", "@@ -1,2 +1 @@\n same\n-old\n",
+                 "@@ -1 +1 @@\n-a\n+b\n@@ -1 +1 @@\n-a\n+b\n",
+                 "@@ -1 +1 @@\n-a\n+b\nunknown\n", "@@ -1 +1 @@\n-a\n+b\n@@ ...",
+                 "a" * (review._DIFF_LIMIT + 1), "+" * 16001, "\n" * 6001, "\u2029" * 6001, "\x00")
+        for text in cases:
+            with self.subTest(start=text[:20]), patch.object(review, "read_text") as read:
+                panel.add_codex_change({"path": "test.py", "kind": {"type": "update"}, "diff": text}, "s")
+                panel.select_change("s")
+                panel.compare.click()
+                read.assert_not_called()
+                self.assertNotIn("일치합니다", panel._diff_note.text())
+                if panel.compare.isEnabled():
+                    self.assertIn("비교할 수 없습니다", panel._diff_note.text())
+
+    def test_codex_move_and_updates_reject_escaping_paths_and_links(self):
+        panel = self.panel
+        self.show("diff")
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        (outside / "secret").touch()
+        link = self.root / "link"
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        (self.root / "safe").touch()
+        unsafe = ["../outside/secret", str(outside / "secret"), "link/secret", "//host/share/x"]
+        if os.name == "nt":
+            unsafe += [r"\\.\pipe\a", "NUL.txt", "x:ads", "C:safe"]
+        for name in unsafe:
+            for start, end in ((name, None), ("safe", name), (name, "safe")):
+                with self.subTest(start=start, end=end), patch.object(Path, "open") as opened:
+                    panel.add_codex_change({"path": start, "kind": {"type": "update", "move_path": end},
+                                            "diff": "@@ -1 +1 @@\n-a\n+b\n"}, "s")
+                    panel.select_change("s")
+                    panel.compare.click()
+                    self.assertIn("프로젝트 안", panel._diff_note.text())
+                    opened.assert_not_called()
+
+    def test_codex_rechecks_file_state_at_first_click_and_on_repeat(self):
+        panel = self.panel
+        name = self.root / "작업 파일.txt"
+        name.write_bytes(b"elsewhere\nactual\n")
+        panel.add_codex_change({"path": str(name), "kind": {"type": "update"},
+                                "diff": "@@ -2 +2 @@\n-old\n+actual\n"}, "s")
+        self.show("diff")
+        panel.compare.click()
+        self.assertIn("일치", panel._diff_note.text())
+        lstat = Path.lstat
+        for flag in (stat.FILE_ATTRIBUTE_OFFLINE, stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            info = SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=flag)
+            with (self.subTest(flag=flag),
+                  patch.object(Path, "lstat", lambda p, state=info: state if p == name else lstat(p)),
+                  patch.object(Path, "open") as opened):
+                panel.compare.click()
+                self.assertNotIn("일치", panel._diff_note.text())
+                opened.assert_not_called()
+        name.write_bytes(b"elsewhere\factual\n")
+        with patch.object(panel, "_enlarge") as dialog:
+            panel.compare.click()
+            self.assertIn("다릅니다", panel._diff_note.text())
+            self.assertIn("+actual", dialog.call_args.args[2])
+
+    def test_codex_malformed_names_are_not_rewritten_into_other_paths(self):
+        panel = self.panel
+        self.show("diff")
+        for value in (None, "", "..\nname", "name\0other", "a" * 4097, ["invalid"]):
+            panel.add_codex_change({"path": value, "kind": {"type": "add"}, "diff": "abc"}, "broken")
+            if value is not None:
+                panel.add_codex_change({"path": "test", "kind": {"type": "update", "move_path": value},
+                                        "diff": ""}, "missing")
+        panel.select_section("diff")
+        self.assertEqual(panel.changes.count(), 0)
+        self.assertFalse(panel.compare.isEnabled())
 
     def test_plan_status_and_html_safety(self):
         panel = self.panel

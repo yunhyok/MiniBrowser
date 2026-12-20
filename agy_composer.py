@@ -32,7 +32,8 @@ MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".web
          ".gif": "image/gif", ".pdf": "application/pdf", ".mp3": "audio/mpeg", ".wav": "audio/wav",
          ".mp4": "video/mp4", ".webm": "video/webm"}
 MODES = {key: value[0] for key, value in MODE_HELP.items()}
-LEVELS = {"low": "낮음", "medium": "보통", "high": "높음", "xhigh": "매우 높음", "max": "최대", "none": "없음"}
+LEVELS = {"low": "낮음", "medium": "보통", "high": "높음", "xhigh": "매우 높음", "max": "최대",
+          "none": "없음", "minimal": "최소", "ultra": "울트라", "persistent": "지속"}
 CAPTIONS = {"model": "모델", "thought_level": "사고 수준", "mode": "작업 모드"}
 
 
@@ -187,12 +188,16 @@ class Composer(QFrame):
         self.edit.files.connect(self.add_files)
         self.edit.image.connect(self.add_image)
         self.edit.textChanged.connect(self.sync)
-        controls = row(space=4)
+        self.controls = controls = row(space=4)
         self.attach = tool("attach", "파일 첨부 또는 이미지 붙여넣기", self.pick_files)
         self.slash = tool("command", "CLI 명령어 찾기", self.pick_command)
         self.slash.hide()
         controls.addWidget(self.attach)
         controls.addWidget(self.slash)
+        self.compact = False
+        self.choices = QWidget()
+        choices = row(self.choices, space=4)
+        controls.addWidget(self.choices, 1)
         self.selectors = {}
         for key, caption in CAPTIONS.items():
             w = tool("down", caption, role="Selector", size=13)
@@ -201,7 +206,7 @@ class Composer(QFrame):
             w.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             w.hide()
-            controls.addWidget(w, 3 if key == "model" else 2)
+            choices.addWidget(w, 3 if key == "model" else 2)
             self.selectors[key] = w
         self.mode_help = ModeBubble(self.selectors["mode"])
         controls.addStretch()
@@ -215,6 +220,20 @@ class Composer(QFrame):
         layout.addLayout(controls)
         self.setFocusProxy(self.edit)
         self.sync()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 412
+        if compact != self.compact:
+            self.compact = compact
+            if compact:
+                self.controls.removeWidget(self.choices)
+                self.layout().insertWidget(2, self.choices)
+            else:
+                self.layout().removeWidget(self.choices)
+                self.controls.insertWidget(2, self.choices, 1)
+            self.selectors["model"].setToolButtonStyle(
+                Qt.ToolButtonStyle.ToolButtonTextOnly if compact else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
     def highlight(self, active):
         self.setProperty("active", active)
@@ -315,6 +334,8 @@ class Composer(QFrame):
                 action.triggered.connect(lambda _, k=key, v=value: self.pick_option(k, v))
             w.setText(display.replace("&", "&&"))
             w.setMaximumWidth(max(62, w.fontMetrics().horizontalAdvance(display) + 43))
+            if key != "model":
+                w.setMinimumWidth(min(w.maximumWidth(), 108))
             w.setToolTip(f"{CAPTIONS[key]} · {escape(display)}")
             w.setAccessibleName(f"{CAPTIONS[key]} {display}")
             if key == "mode":
@@ -322,6 +343,9 @@ class Composer(QFrame):
                 w.setAccessibleDescription(mode_description(current) if current in MODE_HELP else "")
                 if current in MODE_HELP:
                     w.setToolTip(mode_description(current))
+        shown = [w for k, w in self.selectors.items() if k in options]
+        self.choices.setVisible(bool(shown))
+        self.choices.setMaximumWidth(sum(w.maximumWidth() + 4 for w in shown))
         self.sync()
 
     def pick_option(self, key, value):
@@ -330,9 +354,8 @@ class Composer(QFrame):
         if self.options[key][0] == value:
             self.set_options(self.options)
             return
-        if key == "mode" and value in ("auto", "accept-edits") and not confirm(
-            self, "작업 모드 변경", "이 모드에서는 파일 변경이 자동으로 적용될 수 있습니다.\n"
-            "CLI에 설정한 허용 및 차단 규칙도 계속 적용됩니다.", "모드 변경"
+        if key == "mode" and value in ("auto", "accept-edits", "codex-write") and not confirm(
+            self, "작업 모드 변경", mode_description(value), "모드 변경"
         ):
             self.set_options(self.options)
             return
@@ -370,8 +393,9 @@ class Composer(QFrame):
         display = "\n".join([text] + [f"📎 {f.name}" for f in self.files]).strip()
         return blocks, display
 
-    def clear(self):
-        self.edit.clear()
-        self.files.clear()
+    def clear_sent(self, draft, files):
+        # A late server reply must not clear newer edits or steal focus from a different tab.
+        if self.edit.toPlainText() == draft:
+            self.edit.clear()
+        self.files[:] = [file for file in self.files if not any(file is sent for sent in files)]
         self.refresh_files()
-        self.edit.setFocus()

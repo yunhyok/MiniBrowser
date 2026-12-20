@@ -102,6 +102,7 @@ _PATHS = {
     "next": "M9 6l6 6-6 6",
     "diff": "M3 6h7M6.5 2.5v7M14 17h7M18 4L6 20",
     "tools": "M4 6l6 6-6 6M12 18h8",
+    "codex": "M8 6L2 12l6 6M16 6l6 6-6 6M14 3l-4 18",
     "command": "M8 21L16 3",
     "file": "M5 3h9l5 5v13H5z M14 3v6h5M9 13h6M9 17h5",
     "plan": "M4 5l2 2 3-4M12 6h8M4 12l2 2 3-4M12 13h8M5 19h2M12 19h8",

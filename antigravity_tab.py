@@ -112,6 +112,9 @@ def popup(parent, name, tip, updater, text="", role=""):
 
 
 class AntigravityTab(QWidget):
+    provider = "Antigravity"
+    glyph = "mark"
+    shortcut = "Ctrl+Shift+A"
     titleChanged = pyqtSignal(str)
 
     def __init__(self, parent=None, *, state_path=None, client_factory=AcpClient):
@@ -126,7 +129,7 @@ class AntigravityTab(QWidget):
         self.client_factory = client_factory
         self.projects = []
         self.closed = False
-        self.last_title = "Antigravity"
+        self.last_title = self.provider
         self.keybindings = []
         layout = box(self, space=0)
         layout.addWidget(self._header())
@@ -189,8 +192,8 @@ class AntigravityTab(QWidget):
         main = box(column, space=10)
         center = Qt.AlignmentFlag.AlignHCenter
         main.addStretch(4)
-        main.addWidget(symbol("mark", 66), 0, center)
-        main.addWidget(label("Antigravity", "Hero"), 0, center)
+        main.addWidget(symbol(self.glyph, 66, "#8fc1ff"), 0, center)
+        main.addWidget(label(self.provider, "Hero"), 0, center)
         desc = label("내 PC의 프로젝트를 열어 코드 작성과 검토를 시작하세요.", "Caption", True)
         desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         main.addWidget(desc)
@@ -233,10 +236,10 @@ class AntigravityTab(QWidget):
             layout.addWidget(ElideLabel(str(Path(root).parent), "Quiet"), 1)
             layout.addWidget(tool("x", "최근 목록에서만 지우기", lambda _, p=root: self._forget(p), size=15))
             self.recent_layout.addWidget(line)
-        if find_agy():
-            self.cli_note.setText("Antigravity CLI 설치 확인   ·   폴더를 열면 연결됩니다.")
+        if self.cli_path():
+            self.cli_note.setText(f"{self.provider} CLI 설치 확인   ·   폴더를 열면 연결됩니다.")
         else:
-            self.cli_note.setText("Antigravity CLI를 찾지 못했습니다. 설치 경로를 확인하세요.")
+            self.cli_note.setText(f"{self.provider} CLI를 찾지 못했습니다. 설치 경로를 확인하세요.")
 
     def _forget(self, root):
         self.recent = [p for p in self.recent if not same_folder(p, root)]
@@ -246,7 +249,7 @@ class AntigravityTab(QWidget):
 
     def choose_project(self):
         path = QFileDialog.getExistingDirectory(
-            self, "Antigravity로 작업할 로컬 프로젝트 폴더", str(Path.home()),
+            self, f"{self.provider} 프로젝트 폴더 선택", str(Path.home()),
             QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks)
         if path:
             self.open_project(path)
@@ -265,18 +268,18 @@ class AntigravityTab(QWidget):
                 self.activate(existing)
                 return
         try:
-            checked_path(folder, folder, directory=True)
+            identity = checked_path(folder, folder, directory=True)
         except (OSError, ValueError) as exc:
             reason = str(exc) if isinstance(exc, ValueError) else "폴더 위치와 접근 권한을 확인하세요."
             QMessageBox.warning(self, "프로젝트 열기", reason)
             return
-        if not confirm(self, "이 폴더에서 Antigravity를 실행할까요?",
+        if not confirm(self, f"이 폴더에서 {self.provider} CLI를 실행할까요?",
                        f"{root}\n\nCLI가 프로젝트 설정을 불러오고 파일 수정과 명령 실행을 할 수 있습니다. "
                        "파일 내용과 요청은 AI 서비스로 전달될 수 있습니다.\n\n"
-                       "기존 CLI 권한 규칙이 적용되므로 모든 동작에 승인을 묻지는 않습니다. "
+                       f"{self.permission_note(folder)}"
                        "사용이 허용된 신뢰할 수 있는 폴더만 여세요.", "프로젝트 열기"):
             return
-        project = Workspace(root, self.sessions, self.client_factory)
+        project = Workspace(root, self.sessions, self.client_factory, identity)
         project.changed.connect(self._sync)
         self.projects.append(project)
         self.pages.addWidget(project)
@@ -330,7 +333,7 @@ class AntigravityTab(QWidget):
         summary = f"승인 {waiting}" if waiting else f"진행 {working}" if working else f"답변 {unread}" if unread else ""
         self.jobs.setText(summary or "작업")
         self.jobs.setIcon(icon("clock", "#ffc389") if waiting else icon("jobs"))
-        title = "Antigravity" + (" · " + summary if summary else "")
+        title = self.provider + (" · " + summary if summary else "")
         if title != self.last_title:
             self.last_title = title
             self.titleChanged.emit(title)
@@ -408,9 +411,31 @@ class AntigravityTab(QWidget):
             menu_action(menu, "현재 프로젝트 닫기", self.close_project, "x")
         menu_action(menu, "연결 방법 및 단축키", self.help, "tools")
 
+    def cli_path(self):
+        return find_agy()
+
+    def permission_note(self, folder):
+        temp = os.environ.get("TEMP")
+        if temp and folder.is_relative_to(Path(temp)):
+            return "Windows 임시 폴더입니다. 기본 모드에서도 파일 변경이 승인 없이 저장될 수 있습니다. "
+        return "기존 CLI 권한 규칙이 적용되므로 모든 동작에 승인을 묻지는 않습니다. "
+
+    def cli_help(self):
+        path = find_agy()
+        return [
+            ("Antigravity CLI", path or "공식 CLI를 설치해 주세요. 기본 설치 위치는 %LOCALAPPDATA%\\agy\\bin\\agy.exe입니다."),
+            ("로그인과 연결", ("PowerShell에서 agy login으로 로그인하세요. 프로젝트를 열면 agy acp가 시작됩니다. "
+             "연결이 끊기면 우측 상단 메뉴에서 프로젝트 다시 연결을 선택하세요.")),
+            ("로컬 프로젝트와 권한", ("CLI가 파일을 읽고 수정하며 명령을 실행합니다. 각 작업에는 기존 CLI 권한 규칙이 적용됩니다. "
+             "표시된 승인 요청은 이번 한 번만 허용하거나 거부할 수 있습니다. 기본 모드도 임시 폴더나 허용된 경로에서는 변경이 바로 저장될 수 있습니다.")),
+            ("대화 기록과 변경", ("MiniBrowser에서 연 대화는 폴더별로 표시합니다. 그 외 대화는 CLI 기록에서 선택하세요. "
+             "데스크톱 앱 기록은 CLI의 /resume → Other에서 가져올 수 있는지 확인하세요. "
+             "변경 비교와 작업 계획은 CLI가 전달한 항목만 표시합니다.")),
+        ]
+
     def help(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle("MiniBrowser · Antigravity")
+        dlg.setWindowTitle(f"MiniBrowser · {self.provider}")
         dlg.resize(min(525, max(310, self.width() - 32)), min(550, max(252, self.height() - 20)))
         layout = box(dlg, (14, 14, 14, 14))
         scroll = QScrollArea()
@@ -419,20 +444,11 @@ class AntigravityTab(QWidget):
         scroll.setWidget(pane)
         layout.addWidget(scroll)
         content = box(pane, (6, 6, 9, 6), 7)
-        path = find_agy()
-        sections = [
-            ("Antigravity CLI", path or "공식 CLI를 설치해 주세요. 기본 설치 위치는 %LOCALAPPDATA%\\agy\\bin\\agy.exe입니다."),
-            ("로그인과 연결", ("PowerShell에서 agy login으로 로그인하세요. 프로젝트를 열면 agy acp가 시작됩니다. "
-             "연결이 끊기면 우측 상단 메뉴에서 프로젝트 다시 연결을 선택하세요.")),
-            ("로컬 프로젝트와 권한", ("CLI가 파일을 읽고 수정하며 명령을 실행합니다. 각 작업에는 기존 CLI 권한 규칙이 적용됩니다. "
-             "표시된 승인 요청은 이번 한 번만 허용하거나 거부할 수 있습니다. 같은 폴더의 여러 대화는 실제 파일을 공유합니다.")),
-            ("대화 기록과 변경", ("MiniBrowser에서 연 대화는 폴더별로 표시합니다. 그 외 대화는 CLI 기록에서 선택하세요. "
-             "데스크톱 앱 기록은 CLI의 /resume → Other에서 가져올 수 있는지 확인하세요. "
-             "변경 비교와 작업 계획은 CLI가 전달한 항목만 표시합니다.")),
+        sections = self.cli_help() + [
             ("웹 탭 전환", ("위쪽에서 원하는 탭을 클릭하세요. ‘웹 탭으로’를 누르면 직전에 보던 페이지로 돌아갑니다. "
                        "대화와 작업은 계속 유지됩니다. 여기서 주소를 입력하면 새 웹 탭에서 열립니다.")),
             ("작업 모드", ("입력란 아래의 현재 모드나 펼친 메뉴 항목에 마우스를 올리면 원래 이름과 승인 범위가 표시됩니다.")),
-            ("단축키", ("Ctrl+Shift+A    Antigravity와 직전 웹 탭 전환\nCtrl+Tab    다음 탭\n"
+            ("단축키", (f"{self.shortcut}    {self.provider}와 직전 웹 탭 전환\nCtrl+Tab    다음 탭\n"
                      "Ctrl+O    프로젝트 열기\nCtrl+N    새 대화\nCtrl+B    대화 목록\nCtrl+Alt+B    파일 · 변경 · 계획\n"
              "Ctrl+Shift+F    대화 검색\nCtrl+Shift+S    대화 저장\nEnter    전송 또는 지시 추가\nShift+Enter    줄바꿈")),
         ]

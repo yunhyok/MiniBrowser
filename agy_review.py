@@ -1,4 +1,4 @@
-"""Local projects, explicit user edits, and the read-only changes and plan supplied by ACP."""
+"""Local projects, explicit user edits, and read-only changes and plans from coding agents."""
 
 import difflib
 import html
@@ -6,6 +6,7 @@ import os
 import re
 import stat
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
@@ -38,10 +39,45 @@ from PyQt6.QtWidgets import (
 
 from agy_files import TextFile, checked_path, ordinary, read_text
 from agy_widgets import button, confirm, icon, label, tool
+from codex_changes import compare_sections, sections
 
 _DIFF_LIMIT = 256 * 1024
 _DIFF_HISTORY = 4 * 1024 * 1024
 _ROLE = Qt.ItemDataRole.UserRole
+
+
+@dataclass(frozen=True)
+class _Change:
+    old: str | None = None
+    new: str | None = None
+    patch: str | None = None
+    move: str | None = None
+
+    @property
+    def size(self):
+        return len(self.old or "") + len(self.new or "") + len(self.patch or "")
+
+    @property
+    def label(self):
+        if self.move:
+            return "이동"
+        if self.patch is not None:
+            return "수정"
+        if self.old is None:
+            return "추가" if self.new is not None else "변경"
+        return "수정" if self.new is not None else "삭제"
+
+    def title(self, path, *, short=False):
+        names = [path, self.move] if self.move else [path]
+        if short:
+            names = [name.replace("\\", "/").rsplit("/", 1)[-1] for name in names]
+        return " → ".join(names)
+
+
+def _valid_name(value):
+    # Reject instead of silently truncating or rewriting the path used for comparison.
+    return (isinstance(value, str) and 0 < len(value) <= 4096
+            and not re.search(r"[\x00-\x1f\x7f\u2028\u2029]", value))
 
 
 def _diff_text(old, new):
@@ -330,6 +366,13 @@ class ReviewPanel(QWidget):
         buttons.addWidget(self.attach_button, 1)
         body.addLayout(buttons)
 
+    def files_changed(self):
+        # Keep a selected preview in place until the user returns to the file list.
+        if "files" in self._pages and self.tree.currentItem():
+            self._dirty.add("files")
+        else:
+            self._invalidate("files")
+
     def _refresh(self):
         self.tree.clear()
         self._select_file()
@@ -453,7 +496,8 @@ class ReviewPanel(QWidget):
         dialog = QDialog(self)
         dialog.setWindowTitle("변경 제안" if diff else "파일 미리 보기")
         if comparison is not None:
-            dialog.setWindowTitle("디스크 파일(−)과 변경 제안(+) 비교")
+            partial = self._displayed_change and self._displayed_change[1].patch is not None
+            dialog.setWindowTitle("디스크(−)와 제안(+)의 변경 구간 비교" if partial else "디스크 파일(−)과 변경 제안(+) 비교")
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.resize(self.screen().availableGeometry().size().boundedTo(QSize(940, 680)) * 0.95)
@@ -491,25 +535,66 @@ class ReviewPanel(QWidget):
         body.addWidget(self.compare)
 
     def add_diff(self, path: str, old: str | None, new: str | None, tool_id: str):
-        if any(value is not None and not isinstance(value, str) for value in (old, new)):
+        if not _valid_name(path) or any(value is not None and not isinstance(value, str) for value in (old, new)):
             return
-        path = " ".join(str(path or "이름 없는 파일")[:4096].splitlines())
-        # agy uses URL-style drive paths (/C:/...) for Windows diffs. Only
-        # unwrap that prefix. read_text still enforces all local root checks.
-        if os.name == "nt" and re.match(r"^/[a-zA-Z]:/", path):
-            path = path[1:]
+        # Approval uses C:\... and completion uses /C:/... for the same tool.
+        # Preserve ".." for checked_path to reject at comparison time.
+        if os.name == "nt":
+            if re.match(r"^/[a-zA-Z]:/", path):
+                path = path[1:]
+            path = path.replace("\\", "/")
+        self._remember(path, tool_id, _Change(old, new))
+
+    def set_codex_changes(self, changes: list[dict], tool_id: str) -> bool:
+        # patchUpdated replaces the entire list, including removal of prior paths.
+        paths = {c["path"] for c in changes if _valid_name(c.get("path"))}
+        for key in list(self._diffs):
+            if key[0] == tool_id[:256] and key[1] not in paths:
+                del self._diffs[key]
+                self._invalidate("diff")
+        for change in changes:
+            self.add_codex_change(change, tool_id)
+        self._buttons["diff"].setText(f"변경 {len(self._diffs)}")
+        return bool(self._diffs)
+
+    def add_codex_change(self, change: dict, tool_id: str):
+        """Accept a single fileChange entry. Started and completed events share one row."""
+        if not isinstance(change, dict):
+            return
+        path, kind = change.get("path"), change.get("kind")
+        if not _valid_name(path) or not isinstance(kind, dict):
+            return
+        operation = kind.get("type")
+        move = kind.get("move_path")
+        if move is not None and (operation != "update" or not _valid_name(move)):
+            return
+        diff = change.get("diff")
+        if not isinstance(diff, str) or len(diff) > _DIFF_LIMIT or "\x00" in diff:
+            diff = None
+        if operation == "update":
+            lines = diff.splitlines() if diff else []
+            if len(lines) > 6000 or any(len(line) > 16000 for line in lines):
+                diff = None
+            value = _Change(patch=diff, move=move)
+        elif operation == "add":
+            value = _Change(new=diff)
+        elif operation == "delete":
+            value = _Change(old=diff)
+        else:
+            return
+        self._remember(path, tool_id, value)
+
+    def _remember(self, path, tool_id, value):
         key = (str(tool_id)[:256], path)
-        size = len(old or "") + len(new or "")
-        if size > _DIFF_LIMIT:
-            old = new = None
-            size = 0
-        if self._diffs.get(key) == (old, new, size):
+        if value.size > _DIFF_LIMIT:
+            value = _Change()
+        if self._diffs.get(key) == value:
             return
-        self._diffs[key] = (old, new, size)
+        self._diffs[key] = value
         self._diffs.move_to_end(key)
-        total = sum(item[2] for item in self._diffs.values())
+        total = sum(item.size for item in self._diffs.values())
         while len(self._diffs) > 128 or total > _DIFF_HISTORY:
-            total -= self._diffs.popitem(last=False)[1][2]
+            total -= self._diffs.popitem(last=False)[1].size
             self._trimmed_diffs = True
         self._buttons["diff"].setText(f"변경 {len(self._diffs)}")
         self._invalidate("diff")
@@ -519,22 +604,16 @@ class ReviewPanel(QWidget):
         key = current.data(_ROLE) if current else None
         self.changes.blockSignals(True)
         self.changes.clear()
-        self._diff_note.setText(
-            f"최근 변경 제안 {len(self._diffs)}건입니다. 실제 저장 결과와 다를 수 있습니다."
-            if self._trimmed_diffs else "도구가 보낸 변경 제안입니다. 실제 저장 결과와 다를 수 있습니다."
-            if self._diffs else "아직 표시할 변경 제안이 없습니다."
-        )
+        if not self._diffs:
+            self._show_diff(None)
+            self._diff_note.setText("아직 표시할 변경 제안이 없습니다.")
+        if self._trimmed_diffs:
+            self._buttons["diff"].setToolTip(f"최근 변경 제안 {len(self._diffs)}건만 표시합니다.")
         active = 0
-        for index, (ident, (old, new, _)) in enumerate(reversed(self._diffs.items())):
+        for index, (ident, value) in enumerate(reversed(self._diffs.items())):
             path = ident[1]
-            label = "수정" if old is not None or new is not None else "변경"
-            if old is None and new is not None:
-                label = "추가"
-            elif new is None and old is not None:
-                label = "삭제"
-            filename = path.replace("\\", "/").rsplit("/", 1)[-1]
-            item = QListWidgetItem(f"{label}   {filename}")
-            item.setToolTip(html.escape(path))
+            item = QListWidgetItem(f"{value.label}   {value.title(path, short=True)}")
+            item.setToolTip(html.escape(value.title(path)))
             item.setData(_ROLE, ident)
             self.changes.addItem(item)
             if ident == key:
@@ -550,13 +629,17 @@ class ReviewPanel(QWidget):
             return
         for index in range(self.changes.count()):
             item = self.changes.item(index)
-            if item.data(_ROLE)[0] == tool_id:
+            if item.data(_ROLE)[0] == str(tool_id)[:256]:
                 self.changes.setCurrentItem(item)
                 return
         self._diff_note.setText("이 도구의 변경 기록이 더 이상 표시 목록에 없습니다.")
+        self.changes.setCurrentRow(-1)
 
     def _show_diff(self, item):
         if not item:
+            self._displayed_change = None
+            self.compare.setEnabled(False)
+            self._diff_preview.hide()
             return
         key = item.data(_ROLE)
         if key in self._diffs:
@@ -564,35 +647,81 @@ class ReviewPanel(QWidget):
             change = (key, self._diffs[key])
             if self._displayed_change == change:
                 return
-            self._diff_note.setText("도구가 보낸 변경 제안입니다. 실제 저장 결과와 다를 수 있습니다.")
             self._displayed_change = change
-            old, new, _size = self._diffs[key]
-            self.compare.setEnabled(old is not None or new is not None)
-            self._diff_preview.name.display(key[1])
-            self._diff_preview.editor.setPlainText(_diff_text(old, new))
+            value = self._diffs[key]
+            self._diff_preview.show()
+            self._diff_preview.name.display(value.title(key[1]))
+            if value.patch is not None:
+                target = "이동 대상 파일의 " if value.move else "패치에 표시된 "
+                self._diff_note.setText(f"{target}변경 구간만 비교합니다.")
+                self.compare.setEnabled(bool(value.patch))
+                self._diff_preview.editor.setPlainText(value.patch or "비교할 변경 구간이 없습니다.")
+            else:
+                self._diff_note.setText("도구가 보낸 변경 제안입니다. 실제 저장 결과와 다를 수 있습니다.")
+                self.compare.setEnabled(value.old is not None or value.new is not None)
+                self._diff_preview.editor.setPlainText(_diff_text(value.old, value.new))
+
+    def _comparison_path(self, name):
+        path = Path(name)
+        if path.is_absolute():
+            return path
+        if path.anchor:  # A drive-relative name like C:file must not be rebased.
+            raise ValueError
+        return self.root / path
 
     def _compare(self):
         # Explicit read only. Always check the path again at the point of use.
-        if not self._displayed_change:
+        if not self._displayed_change or not self.compare.isEnabled():
             return
-        key, (_, new, _) = self._displayed_change
-        path = Path(key[1])
-        if not path.is_absolute():
-            path = self.root / path
+        key, value = self._displayed_change
+        if self._diffs.get(key) != value:
+            self._render()
+            return
+        try:
+            hunks = sections(value.patch) if value.patch is not None else None
+        except ValueError as err:
+            self._diff_note.setText(str(err))
+            return
+        deletion = value.old is not None and value.new is None
+        try:
+            path = self._comparison_path(key[1])
+            if deletion or value.move:
+                # A missing root/parent is not evidence that a deletion succeeded.
+                checked_path(self.root, path.parent, directory=True)
+            if value.move:
+                try:
+                    checked_path(self.root, path)
+                except FileNotFoundError:
+                    pass  # The source may already have been moved.
+                path = self._comparison_path(value.move)
+        except (ValueError, OSError):
+            self._diff_note.setText("프로젝트 안의 경로인지 확인할 수 없어 비교할 수 없습니다.")
+            return
         try:
             disk = read_text(self.root, path)
         except FileNotFoundError:
-            self._diff_note.setText("디스크에 파일이 없습니다. 삭제 제안과 일치합니다." if new is None
+            self._diff_note.setText("디스크에 파일이 없습니다. 삭제 제안과 일치합니다." if deletion
                                     else "디스크에 해당 파일이 없습니다.")
             return
         except (ValueError, OSError):
             self._diff_note.setText("프로젝트 안의 일반 텍스트 파일만 비교할 수 있습니다.")
             return
-        if disk == new:
+        if hunks is not None:
+            delta = compare_sections(disk, hunks)
+            target = "이동 대상 파일의 " if value.move else ""
+            status = "다릅니다" if delta else "일치합니다"
+            self._diff_note.setText(f"{target}변경 구간의 줄 내용이 {status}.")
+            if delta:
+                self._enlarge(self._diff_preview, True, delta)
+            return
+        if disk == value.new:
             self._diff_note.setText("현재 디스크 파일과 제안 내용이 일치합니다.")
             return
+        if value.new is not None and disk.replace("\r\n", "\n") == value.new.replace("\r\n", "\n"):
+            self._diff_note.setText("줄바꿈 형식만 다릅니다. 줄 내용은 일치합니다.")
+            return
         self._diff_note.setText("현재 디스크 파일과 제안 내용이 다릅니다.")
-        self._enlarge(self._diff_preview, True, _diff_text(disk, new))
+        self._enlarge(self._diff_preview, True, _diff_text(disk, value.new))
 
     def _build_plan(self, body):
         self._plan_label = QLabel()

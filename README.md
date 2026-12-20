@@ -1,6 +1,24 @@
-# MiniBrowser 0.3.1
+# MiniBrowser 0.4.0
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
+
+## ChatGPT and Codex
+
+| Shortcut | Action |
+| --- | --- |
+| **Ctrl+Shift+G** | Open [ChatGPT](https://chatgpt.com/) in a web tab or return to the most recently viewed ChatGPT tab. |
+| **Ctrl+Shift+K** | Open the native Codex tab. Press again to return to the last web page. |
+| **Ctrl+Shift+A** | Open the native Antigravity tab or return to the last web page. |
+
+Select a trusted local folder in **Codex** to connect to the installed [Codex CLI](https://developers.openai.com/codex/cli/) via [app-server](https://developers.openai.com/codex/app-server/) over private standard input and output. Run `codex login` in PowerShell if needed. The CLI and ChatGPT website have separate sign-ins. The web page cannot invoke the local agent.
+
+- New, resumed and forked Codex conversations start in **Read-only**. Choose **Workspace write** to let Codex edit files in the project. Changes can be immediate. If Codex requests approval, review the command or file changes before allowing it once.
+- Choose a model and reasoning effort, attach text or images, steer or interrupt a task, review file changes and compare them with disk. Reopening a thread shows up to the 40 most recent turns.
+- The native file editor saves your manual changes independently of the agent's mode. Your CLI account, policies, hooks and service limits still apply.
+
+[한국어 사용 안내 · ChatGPT와 Codex](docs/codex-ko.md)
+
+![Codex tab showing a sample edit and one-time permission request](docs/codex-review.png)
 
 ## Antigravity
 
@@ -22,7 +40,7 @@ The CLI uses its own permissions, project hooks and signed-in account. Requests 
 
 Run **MiniBrowserSetup.exe** and follow the Korean or English wizard. Choose all users or just your Windows account, then select the destination folder. To use the portable package, follow these steps.
 
-1. Extract **MiniBrowser-0.3.1-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.4.0-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe` with `_internal` beside it.
 
 Ordinary tabs use Qt WebEngine. Only one MiniBrowser process can own a profile at a time. Close older versions before starting the portable build.
@@ -94,7 +112,7 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build creates `dist\MiniBrowser-0.3.1-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and the native tab's recent project list.
+The same build creates `dist\MiniBrowser-0.4.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
 
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 

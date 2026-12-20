@@ -16,6 +16,7 @@ from PyQt6.QtGui import (
     QKeySequence,
     QPainter,
     QPainterPath,
+    QPen,
     QPixmap,
 )
 from PyQt6.QtWebEngineCore import (
@@ -69,8 +70,9 @@ def resolve_default_download_dir():
 
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
+CHATGPT_URL = "https://chatgpt.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.4.0"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -147,7 +149,7 @@ QToolButton#DownloadsButton[busy="true"] {
     color: #174ea6;
 }
 
-QToolBar QToolButton#AntigravityButton {
+QToolBar QToolButton[launcher="true"] {
     background-color: #edf4ff;
     color: #1d4d89;
     border: 1px solid #cddff8;
@@ -155,14 +157,35 @@ QToolBar QToolButton#AntigravityButton {
     font-weight: 600;
 }
 
+QToolBar QToolButton#ChatGPTButton {
+    background-color: #eaf7f3;
+    color: #106354;
+    border-color: #c6e7dc;
+}
+
+QToolBar QToolButton#CodexButton {
+    background-color: #f2f4f8;
+    color: #30445e;
+    border-color: #d7dfeb;
+}
+
+QToolBar QToolButton#ChatGPTButton:hover {
+    background-color: #d6f0e7;
+}
+
+QToolBar QToolButton#CodexButton:hover,
 QToolBar QToolButton#AntigravityButton:hover {
     background-color: #dceaff;
 }
 
+QToolBar QToolButton#ChatGPTButton:pressed,
+QToolBar QToolButton#CodexButton:pressed,
 QToolBar QToolButton#AntigravityButton:pressed {
     background-color: #cadaf4;
 }
 
+QToolBar QToolButton#ChatGPTButton:focus,
+QToolBar QToolButton#CodexButton:focus,
 QToolBar QToolButton#AntigravityButton:focus {
     border-color: #386cb0;
 }
@@ -347,6 +370,46 @@ def antigravity_icon(color="#3567ad"):
         painter.fillPath(path, QColor(color))
     painter.end()
     return QIcon(pixmap)
+
+
+def launcher_icon(*, code):
+    """A code prompt and a speech bubble, both drawn in a 20-point square."""
+    pixmap = QPixmap(60, 60)
+    pixmap.setDevicePixelRatio(3)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    color = QColor("#354f70" if code else "#11735d")
+    pen = QPen(color, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    path = QPainterPath()
+    if code:
+        path.moveTo(5.5, 5.5)
+        path.lineTo(1.5, 10)
+        path.lineTo(5.5, 14.5)
+        path.moveTo(14.5, 5.5)
+        path.lineTo(18.5, 10)
+        path.lineTo(14.5, 14.5)
+        path.moveTo(11.7, 3)
+        path.lineTo(8.3, 17)
+    else:
+        path.moveTo(5, 14.5)
+        path.cubicTo(0, 12, 0, 2, 10, 2)
+        path.cubicTo(21, 2, 21, 16, 10, 16)
+        path.lineTo(8, 16)
+        path.lineTo(4, 18)
+        path.closeSubpath()
+        painter.drawLine(7, 8, 13, 8)
+        painter.drawLine(7, 11, 11, 11)
+    painter.drawPath(path)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def is_chatgpt_url(url):
+    # Compare the entire authority, including any userinfo and non-standard port.
+    return (url.isValid() and url.scheme() == "https"
+            and url.authority(QUrl.ComponentFormattingOption.FullyEncoded) in ("chatgpt.com", "chatgpt.com:443"))
 
 
 def build_user_agent(default_ua):
@@ -668,6 +731,7 @@ class MiniBrowser(QMainWindow):
         self.setObjectName("MiniBrowser")
         QDir.setSearchPaths("mbicons", [resource_path("assets")])
         self.antigravity_tab = None
+        self.codex_tab = None
         self._recent_web_tabs = []
         self._active_tab = None
         self.setWindowTitle(APP_DISPLAY_NAME)
@@ -757,10 +821,13 @@ class MiniBrowser(QMainWindow):
         self.create_tab(normalize_url(initial_url or self.home_page))
 
     def closeEvent(self, event):
-        if self.antigravity_tab is not None and not self.antigravity_tab.can_close():
+        # Do not tear down either workspace if another one vetoes window closure.
+        panels = self.agent_panels()
+        if not all(panel.can_close() for panel in panels):
             event.ignore()
             return
-        self.shutdown_antigravity()
+        for panel in panels:
+            self.shutdown_agent(panel)
         # Close owned child windows so they do not keep the profile lock alive after exit.
         for window in list(self.popup_windows) + list(self.source_windows):
             window.close()
@@ -769,11 +836,20 @@ class MiniBrowser(QMainWindow):
     def shutdown_profile(self):
         # Pages must be destroyed before their disk profile is flushed on exit.
         from PyQt6 import sip
-        self.shutdown_antigravity()
+        for panel in self.agent_panels():
+            self.shutdown_agent(panel)
         for page in self.findChildren(QWebEnginePage):
             sip.delete(page)
         if not sip.isdeleted(self.profile):
             sip.delete(self.profile)
+
+    def launcher_action(self, icon, name, shortcut, callback):
+        action = QAction(icon, name, self)
+        action.setShortcut(QKeySequence(shortcut))
+        action.setAutoRepeat(False)
+        action.setToolTip(f"Open {name} ({shortcut})")
+        action.triggered.connect(callback)
+        return action
 
     def create_actions(self):
         self.back_action = QAction(
@@ -823,11 +899,17 @@ class MiniBrowser(QMainWindow):
         self.new_tab_action.triggered.connect(lambda: self.create_tab(self.home_page))
 
         self.agent_icon = antigravity_icon()
+        self.codex_icon = launcher_icon(code=True)
         self.web_icon = toolbar_icon("\ue774", QStyle.StandardPixmap.SP_ArrowBack, "#1d4d89")
-        self.antigravity_action = QAction(self.agent_icon, "Antigravity", self)
-        self.antigravity_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
-        self.antigravity_action.setToolTip("Open Antigravity (Ctrl+Shift+A)")
-        self.antigravity_action.triggered.connect(self.switch_agent_web)
+        self.chatgpt_action = self.launcher_action(
+            launcher_icon(code=False), "ChatGPT", "Ctrl+Shift+G", self.open_chatgpt
+        )
+        self.codex_action = self.launcher_action(
+            self.codex_icon, "Codex", "Ctrl+Shift+K", lambda: self.switch_agent_web(codex=True)
+        )
+        self.antigravity_action = self.launcher_action(
+            self.agent_icon, "Antigravity", "Ctrl+Shift+A", self.switch_agent_web
+        )
 
         self.close_tab_action = QAction("Close Tab", self)
         self.close_tab_action.setShortcut(QKeySequence("Ctrl+W"))
@@ -880,7 +962,7 @@ class MiniBrowser(QMainWindow):
         self.url_bar.setMinimumWidth(84)
         self.url_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.url_bar.returnPressed.connect(self.navigate_to_url)
-        navbar.addWidget(self.url_bar)
+        self.url_widget = navbar.addWidget(self.url_bar)
         navbar.addAction(self.bookmark_action)
 
         self.download_menu = QMenu(self)
@@ -904,15 +986,10 @@ class MiniBrowser(QMainWindow):
         self.addAction(self.downloads_action)
         self.refresh_download_button()
 
-        navbar.addAction(self.antigravity_action)
-        self.antigravity_button = navbar.widgetForAction(self.antigravity_action)
-        self.antigravity_button.setObjectName("AntigravityButton")
-        self.antigravity_button.setAccessibleName("Open Antigravity")
-        self.antigravity_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.antigravity_button.setMinimumHeight(36)
-        self.antigravity_button.ensurePolished()
-        self._switch_width = self.antigravity_button.sizeHint().width()
-        self.antigravity_button.setFixedWidth(self._switch_width)
+        self._launcher_widths = {}
+        self.chatgpt_button = self.add_launcher(navbar, self.chatgpt_action)
+        self.codex_button = self.add_launcher(navbar, self.codex_action)
+        self.antigravity_button = self.add_launcher(navbar, self.antigravity_action)
 
         corner = NewTabCorner(self.tabs)
         corner_layout = QHBoxLayout(corner)
@@ -941,25 +1018,56 @@ class MiniBrowser(QMainWindow):
         self.bookmarks_bar.hide()
         self.addToolBar(self.bookmarks_bar)
 
+    def add_launcher(self, navbar, action):
+        navbar.addAction(action)
+        button = navbar.widgetForAction(action)
+        button.setObjectName(action.text() + "Button")
+        button.setProperty("launcher", True)
+        button.setAccessibleName(f"Open {action.text()}")
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setFixedHeight(36)
+        button.ensurePolished()
+        # Switching a local panel to its return-to-web label must not shift its neighbours.
+        metrics = button.fontMetrics()
+        extra = 0 if action is self.chatgpt_action else max(
+            0, metrics.horizontalAdvance("웹 탭으로") - metrics.horizontalAdvance(action.text())
+        )
+        width = button.sizeHint().width() + extra
+        self._launcher_widths[button] = width
+        button.setFixedWidth(width)
+        return button
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if not hasattr(self, "_switch_width"):
+        if not hasattr(self, "navbar"):
             return
-        # Leave room for the five navigation controls, downloads and the URL field.
-        # Both directions use the same width, even when the label changes.
+        # Preserve the address field and all launchers at small logical widths.
+        # Removing actions from the toolbar leaves their menus and shortcuts intact.
         width = event.size().width()
-        compact = width < self._switch_width + 338
-        self.downloads_widget.setVisible(width >= 355)  # Ctrl+J and View > Downloads stay available.
+        for action, anchor, minimum in (
+            (self.home_action, self.url_widget, 370),
+            (self.bookmark_action, self.downloads_widget, 410),
+        ):
+            if width < minimum and action in self.navbar.actions():
+                self.navbar.removeAction(action)
+            elif width >= minimum and action not in self.navbar.actions():
+                self.navbar.insertAction(anchor, action)
+                self.navbar.widgetForAction(action).setFixedSize(34, 36)
+        self.downloads_widget.setVisible(width >= 460)
+        compact = width < sum(self._launcher_widths.values()) + 410
         style = Qt.ToolButtonStyle.ToolButtonIconOnly if compact else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        if self.antigravity_button.toolButtonStyle() != style:
-            self.antigravity_button.setToolButtonStyle(style)
-            self.antigravity_button.setFixedWidth(38 if compact else self._switch_width)
-            self.downloads_button.setToolButtonStyle(style)
-            self.url_bar.setMinimumWidth(64 if compact else 84)
+        for button, normal_width in self._launcher_widths.items():
+            if button.toolButtonStyle() != style:
+                button.setToolButtonStyle(style)
+                button.setFixedWidth(36 if compact else normal_width)
+        self.downloads_button.setToolButtonStyle(style)
+        self.url_bar.setMinimumWidth(64 if width < 410 else 84)
 
     def create_menus(self):
         file_menu = self.menuBar().addMenu("File")
         file_menu.addAction(self.new_tab_action)
+        file_menu.addAction(self.chatgpt_action)
+        file_menu.addAction(self.codex_action)
         file_menu.addAction(self.antigravity_action)
         file_menu.addAction(self.close_tab_action)
         file_menu.addSeparator()
@@ -1008,66 +1116,93 @@ class MiniBrowser(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def previous_web_tab(self):
+    def previous_web_tab(self, matches=None):
         # Keep references to pages, not tab indices. Tabs may have been dragged,
         # closed, or opened in the background without ever receiving focus.
-        if self._recent_web_tabs:
-            return self._recent_web_tabs[-1]
+        for page in reversed(self._recent_web_tabs):
+            if matches is None or matches(page.url()):
+                return page
         for index in range(self.tabs.count()):
             page = self.tabs.widget(index)
-            if isinstance(page, BrowserView):
+            if isinstance(page, BrowserView) and (matches is None or matches(page.url())):
                 return page
         return None
 
-    def switch_agent_web(self):
-        if self.current_browser() is not None:
-            self.open_antigravity()
-            return
-        page = self.previous_web_tab()
+    def focus_web_tab(self, page, fallback_url):
         if page is None:
-            page = self.create_tab(self.home_page)
+            page = self.create_tab(fallback_url)
         else:
             self.tabs.setCurrentWidget(page)
         page.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        return page
+
+    def open_chatgpt(self):
+        # Reuse a conversation without navigating away, reloading or inspecting its contents.
+        return self.focus_web_tab(self.previous_web_tab(is_chatgpt_url), CHATGPT_URL)
+
+    def agent_panels(self):
+        return tuple(panel for panel in (self.antigravity_tab, self.codex_tab) if panel is not None)
+
+    def switch_agent_web(self, *, codex=False):
+        panel = self.codex_tab if codex else self.antigravity_tab
+        if panel is not None and self.tabs.currentWidget() is panel:
+            self.focus_web_tab(self.previous_web_tab(), self.home_page)
+        else:
+            self._open_agent(codex=codex)
 
     def update_tab_switch(self):
-        action = self.antigravity_action
-        if self.current_browser() is not None:
-            action.setIcon(self.agent_icon)
-            action.setText("Antigravity")
-            tip = "Open Antigravity"
-        else:
-            existing = self.previous_web_tab() is not None
-            action.setIcon(self.web_icon)
-            action.setText("웹 탭으로" if existing else "새 웹 탭")
-            tip = "마지막으로 보던 웹 탭으로 돌아가기" if existing else "새 웹 탭 열기"
-        self.antigravity_button.setAccessibleName(tip)
-        action.setToolTip(f"{tip} (Ctrl+Shift+A)")
+        for panel, action, button, icon, name in (
+            (self.antigravity_tab, self.antigravity_action, self.antigravity_button, self.agent_icon, "Antigravity"),
+            (self.codex_tab, self.codex_action, self.codex_button, self.codex_icon, "Codex"),
+        ):
+            if panel is not None and self.tabs.currentWidget() is panel:
+                existing = self.previous_web_tab() is not None
+                action.setIcon(self.web_icon)
+                action.setText("웹 탭으로" if existing else "새 웹 탭")
+                tip = "마지막으로 보던 웹 탭으로 돌아가기" if existing else "새 웹 탭 열기"
+            else:
+                action.setIcon(icon)
+                action.setText(name)
+                tip = f"Open {name}"
+            button.setAccessibleName(tip)
+            action.setToolTip(f"{tip} ({action.shortcut().toString()})")
 
     def open_antigravity(self):
-        # Only this explicit user action opens the native client. Web pages,
-        # bookmarks and the external launch protocol always create BrowserViews.
-        if self.antigravity_tab is None:
-            try:
-                from antigravity_tab import AntigravityTab
+        return self._open_agent(codex=False)
 
-                panel = AntigravityTab(self.tabs)
+    def open_codex(self):
+        return self._open_agent(codex=True)
+
+    def _open_agent(self, *, codex):
+        # Native panels are created only by explicit UI actions, never by URLs.
+        panel = self.codex_tab if codex else self.antigravity_tab
+        if panel is None:
+            name = "Codex" if codex else "Antigravity"
+            try:
+                if codex:
+                    from codex_tab import CodexTab
+
+                    self.codex_tab = panel = CodexTab(self.tabs)
+                else:
+                    from antigravity_tab import AntigravityTab
+
+                    self.antigravity_tab = panel = AntigravityTab(self.tabs)
             except (ImportError, OSError) as error:
-                QMessageBox.warning(self, "Antigravity", f"Antigravity 탭을 열 수 없습니다.\n{error}")
+                QMessageBox.warning(self, name, f"{name} 탭을 열 수 없습니다.\n{error}")
                 return None
-            self.antigravity_tab = panel
-            index = self.tabs.insertTab(self.tabs.currentIndex() + 1, panel, self.agent_icon, "Antigravity")
-            self.tabs.setTabToolTip(index, "Antigravity")
+            icon = self.codex_icon if codex else self.agent_icon
+            index = self.tabs.insertTab(self.tabs.currentIndex() + 1, panel, icon, name)
+            self.tabs.setTabToolTip(index, name)
             panel.titleChanged.connect(self.agent_title_changed)
-        self.tabs.setCurrentWidget(self.antigravity_tab)
-        self.antigravity_tab.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        return self.antigravity_tab
+        self.tabs.setCurrentWidget(panel)
+        panel.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        return panel
 
     def agent_title_changed(self, title):
-        panel = self.antigravity_tab
-        if panel is None or self.sender() is not panel:
+        panel = self.sender()
+        if panel not in self.agent_panels():
             return
-        title = title.strip() or "Antigravity"
+        title = title.strip() or ("Codex" if panel is self.codex_tab else "Antigravity")
         index = self.tabs.indexOf(panel)
         self.tabs.setTabText(index, title.replace("&", "&&"))
         self.tabs.setTabToolTip(index, title)
@@ -1075,12 +1210,21 @@ class MiniBrowser(QMainWindow):
             self.update_window_title(title)
 
     def shutdown_antigravity(self):
-        panel = self.antigravity_tab
-        if panel is not None:
+        self.shutdown_agent(self.antigravity_tab)
+
+    def shutdown_codex(self):
+        self.shutdown_agent(self.codex_tab)
+
+    def shutdown_agent(self, panel):
+        if panel not in self.agent_panels():
+            return
+        if panel is self.antigravity_tab:
             self.antigravity_tab = None
-            panel.shutdown()
-            self.tabs.removeTab(self.tabs.indexOf(panel))
-            panel.deleteLater()
+        else:
+            self.codex_tab = None
+        panel.shutdown()
+        self.tabs.removeTab(self.tabs.indexOf(panel))
+        panel.deleteLater()
 
     def create_tab(self, url=None, switch=True, load_default=True):
         browser = BrowserView(self, self.tabs)
@@ -1092,7 +1236,7 @@ class MiniBrowser(QMainWindow):
         index = self.tabs.addTab(browser, "New Tab")
         if switch:
             self.tabs.setCurrentIndex(index)
-        elif self.tabs.currentWidget() is self.antigravity_tab:
+        elif self.tabs.currentWidget() in self.agent_panels():
             self.update_tab_switch()
 
         browser.urlChanged.connect(lambda changed_url, view=browser: self.tab_url_changed(view, changed_url))
@@ -1120,7 +1264,7 @@ class MiniBrowser(QMainWindow):
         if widget is self._active_tab:
             return
         self._active_tab = widget
-        native = widget is not None and widget is self.antigravity_tab
+        native = widget in self.agent_panels()
         self.status_bar.clearMessage()
         # A shortcut from the URL field must never leave a prompt in web search.
         if widget is not None and (native or self.focusWidget() is self.url_bar):
@@ -1214,11 +1358,14 @@ class MiniBrowser(QMainWindow):
             return
 
         widget = self.tabs.widget(index)
-        if widget is self.antigravity_tab:
+        if widget in self.agent_panels():
             if widget.can_close():
                 if widget is self.tabs.currentWidget():
-                    self.switch_agent_web()
-                self.shutdown_antigravity()
+                    previous = self.previous_web_tab()
+                    # With just two local panels, let Qt select the remaining one.
+                    if previous is not None or self.tabs.count() == 1:
+                        self.focus_web_tab(previous, self.home_page)
+                self.shutdown_agent(widget)
             return
 
         if self.tabs.count() <= 1:
@@ -1228,7 +1375,7 @@ class MiniBrowser(QMainWindow):
         if widget in self._recent_web_tabs:
             self._recent_web_tabs.remove(widget)
         self.tabs.removeTab(index)
-        if self.tabs.currentWidget() is self.antigravity_tab:
+        if self.tabs.currentWidget() in self.agent_panels():
             self.update_tab_switch()
         if widget is not None:
             if widget.page() is not None:

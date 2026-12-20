@@ -31,16 +31,23 @@ Path("eof").touch()
 """
 
 
-class TransportTests(unittest.TestCase):
+class QtPipeCase(unittest.TestCase):
+    """Substitute Python for the executable and its first argument for a script."""
+
+    client_type = transport.AcpTransport
+    module = transport
+    finder = "find_agy"
+    fixture_name = "acp"
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(["transport test"])
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="테스트 ACP ")
+        folder = tempfile.TemporaryDirectory(prefix="테스트 CLI ")
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name)
-        self.client = transport.AcpTransport()
+        self.client = self.client_type()
         self.addCleanup(self.client.deleteLater)
         self.addCleanup(self.client.shutdown)
         self.events = []
@@ -51,9 +58,8 @@ class TransportTests(unittest.TestCase):
         self.client.stopped.connect(lambda: self.events.append("stop"))
 
     def launch(self, script):
-        # Python receives "acp" as its script filename. No installed CLI runs.
-        (self.project / "acp").write_text(script, encoding="utf-8")
-        with patch.object(transport, "find_agy", return_value=sys.executable):
+        (self.project / self.fixture_name).write_text(script, encoding="utf-8")
+        with patch.object(self.module, self.finder, return_value=sys.executable):
             self.client.start(str(self.project))
 
     def wait_for(self, predicate):
@@ -64,6 +70,8 @@ class TransportTests(unittest.TestCase):
             QTest.qWait(10)
         self.fail(f"Qt child timed out. Events {self.events!r}")
 
+
+class TransportTests(QtPipeCase):
     def test_unicode_fragmented_multiple_frames_and_clean_eof(self):
         payload = {"jsonrpc": "2.0", "id": 9, "method": "session/prompt", "params": {"text": "한글 🔍\n다음 줄"}}
         self.assertFalse(self.client.send(payload))
@@ -95,7 +103,7 @@ class TransportTests(unittest.TestCase):
                 self.assertFalse(self.client.is_running())
 
     def test_reject_bad_frames_without_including_the_diagnostic(self):
-        for frame in (b'{broken', b'\xff', b'{}', b'[]', b'{"jsonrpc":"2.0","method":5}',
+        for frame in (b'{broken', b'\xff', b'{}', b'[]', b'{"id":2,"result":true}', b'{"jsonrpc":"2.0","method":5}',
                       b'{"jsonrpc":"2.0","id":2,"result":NaN}', b'{"jsonrpc":"2.0","id":2,"error":5}'):
             with self.subTest(frame=frame):
                 self.events.clear()

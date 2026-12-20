@@ -15,7 +15,7 @@ def ordinary(info):
     )
 
 
-def checked_path(root: Path, path: Path, *, directory=False) -> os.stat_result:
+def checked_path(root: Path, path: Path, *, directory=False, allow_missing=False) -> os.stat_result | None:
     """Validate each component before descending. Never resolve a link to probe its target."""
     if not root.is_absolute() or not path.is_relative_to(root) or ".." in path.parts:
         raise ValueError("프로젝트 폴더 안의 항목만 열 수 있습니다.")
@@ -31,9 +31,20 @@ def checked_path(root: Path, path: Path, *, directory=False) -> os.stat_result:
         current /= part
         if os.name == "nt" and (":" in part or part.endswith((" ", ".")) or current.is_reserved()):
             raise ValueError("일반 파일만 열 수 있습니다.")
-        info = current.lstat()
+        if info is None:
+            continue
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            if not allow_missing or not current.is_relative_to(root) or current == root:
+                raise
+            # New directories may be part of a proposed patch. Still check all remaining names.
+            info = None
+            continue
         if not ordinary(info):
             raise ValueError("링크 또는 오프라인 파일은 열 수 없습니다.")
+    if info is None:
+        return None
     if not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
         raise ValueError("폴더 또는 파일 형식을 확인하세요.")
     return info

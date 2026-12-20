@@ -1,4 +1,4 @@
-# 01 / MiniBrowser 0.3.1 - 내 PC의 프로젝트 열기
+# 01 / MiniBrowser 0.4.0 - 내 PC의 프로젝트 열기
 
 1. 이전 MiniBrowser가 실행 중이면 작업을 저장하고 모든 창을 닫을 것. 같은 프로필에서는 먼저 실행한 버전의 창이 열림.
 2. 설치판은 `MiniBrowserSetup.exe` 실행 후 설치 위치 선택. 전체 사용자 설치의 기본 위치는 `Program Files\MiniBrowser`. 포터블판은 ZIP 전체를 새 폴더에 풀고 `MiniBrowser.exe` 실행.
@@ -57,17 +57,30 @@
 | 편집 허용 | Accept edits | 작업 폴더 안에서 파일 생성·수정 자동 허용. 명령 실행은 별도 규칙 적용. |
 | 계획 | Plan | 코드 확인 후 수정 전에 작업 계획 제시. 앱의 Planning과 비슷함. |
 
-**기본 모드에서도 이미 허용된 작업은 바로 실행될 수 있음.** CLI 1.6.1로 시험한 환경에서는 파일 생성과 수정 모두 별도 승인 창 없이 완료됨.
+**기본 모드에서도 임시 폴더나 이미 허용된 경로의 변경은 바로 저장될 수 있음.** MiniBrowser가 실행하는 명령은 `agy acp`. 화면에 표시되는 승인 요청은 CLI가 보낸 요청이며, 사용자가 선택한 한 건에만 응답함.
+
+### 03-1 / Windows 실측 - Antigravity CLI 1.6.1
+
+빈 시험 폴더에서 새 파일 생성과 기존 파일 한 줄 수정을 각각 요청한 결과. 승인 요청이 오면 거부하는 조건으로 비교.
+
+| 경로 | 작업 모드 | 생성 | 수정 |
+|:---:|:---:|:---:|:---:|
+| 문서 폴더 아래 | 기본 | 승인 1회, 거부 시 미생성 | 승인 1회, 거부 시 원본 유지 |
+| 문서 폴더 아래 | 편집 허용 | 승인 없이 생성 | 승인 없이 수정 |
+| Windows `%TEMP%` 아래 | 기본 | 승인 없이 생성 | 승인 없이 수정 |
+
+문서 폴더에서 기본 모드로 한 번씩 허용한 시험에서는 파일 생성·수정 및 디스크 비교까지 완료. 위 결과는 한 환경의 관찰값. 임시 폴더 동작은 다른 설정이나 버전에서 달라질 수 있음. **중요한 파일을 다룰 때는 사용 중인 경로의 권한 규칙을 확인하고 별도 복사본을 준비할 것.**
 
 데스크톱 앱의 **Fast**는 계획 단계 생략, **편집 허용**은 파일 변경 승인에 관한 설정. 표시되는 항목은 계정과 CLI 버전에 따라 달라짐.
 
-[Google CLI 실행 모드](https://antigravity.google/docs/cli/modes/) · [앱과 CLI의 권한 비교](https://antigravity.google/docs/learn/permissions-and-unattended-runs/) · [앱의 Planning과 Fast](https://antigravity.google/docs/artifact-review/)
+[Google CLI 설정](https://antigravity.google/docs/settings/?tab=cli) · [ACP 승인 요청](https://antigravity.google/docs/ide/extensions/acp/) · [CLI 실행 모드](https://antigravity.google/docs/cli/modes/) · [앱의 Planning과 Fast](https://antigravity.google/docs/artifact-review/)
 
 ## 04 / 단축키 - 자주 쓰는 동작
 
 | 단축키 | 기능 |
 |:---:|:---:|
 | `Ctrl+Shift+A` | Antigravity 열기 / 직전 웹 탭으로 돌아가기 |
+| `Ctrl+Shift+G` / `Ctrl+Shift+K` | [ChatGPT 웹 / Codex 프로젝트 사용 안내](codex-ko.md) |
 | `Ctrl+L` / `Ctrl+T` | 주소창으로 이동 / 새 웹 탭 열기 |
 | `Ctrl+O` / `Ctrl+N` | 프로젝트 열기 / 새 대화 |
 | `Ctrl+B` / `Ctrl+Alt+B` | 대화 목록 / 파일·변경·계획 |

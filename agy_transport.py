@@ -1,4 +1,4 @@
-"""Private stdio transport for one project-local Antigravity ACP process."""
+"""Private Qt stdio transport shared by the local coding agents."""
 
 import json
 import os
@@ -25,7 +25,7 @@ def find_agy() -> str:
     if os.name == "nt":
         candidates = [
             Path(root) / "agy" / "bin" / "agy.exe"
-            for root in (os.environ.get("LOCALAPPDATA"), os.environ.get("ProgramFiles"))
+            for root in (os.environ.get("LOCALAPPDATA"), os.environ.get("PROGRAMFILES"))
             if root and Path(root).is_absolute()
         ]
     else:
@@ -36,8 +36,10 @@ def find_agy() -> str:
     return ""
 
 
-def _child_environment():
+def _child_environment(exclude=()):
     env = QProcessEnvironment.systemEnvironment()
+    for key in exclude:
+        env.remove(key)
     # A subprocess might itself run GUI applications or PyInstaller tools.
     for key in env.keys():  # noqa: SIM118 - QProcessEnvironment does not implement iteration
         if key.startswith(("_PYI_", "QTWEBENGINE_")) or key in (
@@ -60,12 +62,12 @@ def _child_environment():
     return env
 
 
-def _launch(process, executable):
+def _launch(process, executable, arguments):
     # Qt starts the process synchronously on Windows, using CREATE_NO_WINDOW
     # when the GUI has no console. Drop PyInstaller's inherited DLL directory
     # for CreateProcess only, then restore it before processing Qt events.
     if os.name != "nt" or not hasattr(sys, "_MEIPASS"):
-        process.start(executable, ["acp"])
+        process.start(executable, list(arguments))
         return
     import ctypes
 
@@ -74,7 +76,7 @@ def _launch(process, executable):
     if kernel.GetDllDirectoryW(len(old), old) >= len(old) or not kernel.SetDllDirectoryW(None):
         raise OSError("Cannot reset DLL search directory")
     try:
-        process.start(executable, ["acp"])
+        process.start(executable, list(arguments))
     finally:
         kernel.SetDllDirectoryW(old.value or None)
 
@@ -83,9 +85,11 @@ def _invalid_constant(_):
     raise ValueError("Non-JSON constant")
 
 
-def _decode(frame):
+def _decode(frame, *, require_jsonrpc=True):
     message = json.loads(frame.decode("utf-8"), parse_constant=_invalid_constant)
-    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+    if not isinstance(message, dict):
+        raise ValueError("Invalid JSON-RPC envelope")  # noqa: TRY004 - malformed bytes, not a caller type error
+    if (require_jsonrpc or "jsonrpc" in message) and message.get("jsonrpc") != "2.0":
         raise ValueError("Invalid JSON-RPC envelope")
     if "id" in message and type(message["id"]) not in (str, int, type(None)):
         raise ValueError("Invalid JSON-RPC identifier")
@@ -104,13 +108,24 @@ def _decode(frame):
     return message
 
 
-class AcpTransport(QObject):
+class StdioTransport(QObject):
     """One connection at a time. Wait for stopped before restarting."""
+
+    cli_name: str
+    arguments: tuple[str, ...]
+    bad_frame: str
+    start_error: str
+    require_jsonrpc = True
+    exclude_environment: tuple[str, ...] = ()
 
     started = pyqtSignal()
     received = pyqtSignal(dict)
     failed = pyqtSignal(str)
     stopped = pyqtSignal()
+
+    @staticmethod
+    def _executable() -> str:
+        raise NotImplementedError
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -128,9 +143,9 @@ class AcpTransport(QObject):
     def start(self, cwd: str):
         if self._process is not None:
             return
-        executable = find_agy()
+        executable = self._executable()
         if not executable:
-            self.failed.emit("Antigravity CLI를 찾을 수 없습니다. 공식 CLI를 설치한 뒤 다시 연결하세요.")
+            self.failed.emit(f"{self.cli_name}를 찾을 수 없습니다. 공식 CLI를 설치한 뒤 다시 연결하세요.")
             self.stopped.emit()
             return
         if not cwd or not Path(cwd).is_absolute() or not os.path.isdir(cwd):
@@ -142,7 +157,7 @@ class AcpTransport(QObject):
         self._closing = False
         self._buffer.clear()
         process.setWorkingDirectory(cwd)
-        process.setProcessEnvironment(_child_environment())
+        process.setProcessEnvironment(_child_environment(self.exclude_environment))
         # Diagnostic streams may contain tokens, private paths or prompts.
         process.setStandardErrorFile(QProcess.nullDevice())
         process.started.connect(self._on_started)
@@ -150,9 +165,9 @@ class AcpTransport(QObject):
         process.errorOccurred.connect(self._process_error)
         process.finished.connect(self._finished)
         try:
-            _launch(process, executable)
+            _launch(process, executable, self.arguments)
         except OSError:
-            self._abort(START_ERROR)
+            self._abort(self.start_error)
 
     def is_running(self) -> bool:
         return (self._process is not None and not self._closing
@@ -168,7 +183,7 @@ class AcpTransport(QObject):
         if len(data) > MAX_LINE or self._process.bytesToWrite() + len(data) > 2 * MAX_LINE:
             return False
         if self._process.write(data) != len(data):
-            self._abort("Antigravity CLI에 요청을 보낼 수 없습니다. 다시 연결하세요.")
+            self._abort(f"{self.cli_name}에 요청을 보낼 수 없습니다. 다시 연결하세요.")
             return False
         return True
 
@@ -195,18 +210,18 @@ class AcpTransport(QObject):
             if not chunk.endswith(b"\n"):
                 continue
             try:
-                message = _decode(self._buffer)
+                message = _decode(self._buffer, require_jsonrpc=self.require_jsonrpc)
             except (ValueError, RecursionError):
-                self._abort(BAD_FRAME)
+                self._abort(self.bad_frame)
                 return
             self._buffer.clear()
             self.received.emit(message)
 
     def _process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
-            self._abort(START_ERROR)
+            self._abort(self.start_error)
         elif error != QProcess.ProcessError.Timedout:
-            self._abort("Antigravity CLI 연결이 끊겼습니다. 다시 연결하세요.")
+            self._abort(f"{self.cli_name} 연결이 끊겼습니다. 다시 연결하세요.")
 
     def _abort(self, reason):
         if self._process is None or self._closing:
@@ -248,7 +263,7 @@ class AcpTransport(QObject):
             if self._process is not process:
                 return
             if not self._closing:
-                self._failure = BAD_FRAME if self._buffer else "Antigravity CLI가 종료됐습니다. 다시 연결하세요."
+                self._failure = self.bad_frame if self._buffer else f"{self.cli_name}가 종료됐습니다. 다시 연결하세요."
         self._closing = True
         self._deadline.stop()
         self._buffer.clear()
@@ -260,3 +275,16 @@ class AcpTransport(QObject):
             self.failed.emit(self._failure)
         self._process = None
         self.stopped.emit()
+
+
+class AcpTransport(StdioTransport):
+    """One official Antigravity ACP server with mandatory JSON-RPC 2.0 frames."""
+
+    cli_name = "Antigravity CLI"
+    arguments = ("acp",)
+    bad_frame = BAD_FRAME
+    start_error = START_ERROR
+
+    @staticmethod
+    def _executable() -> str:
+        return find_agy()

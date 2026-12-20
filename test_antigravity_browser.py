@@ -26,7 +26,7 @@ class FakePanel(mb.QWidget):
         self.shutdown = Mock()
 
 
-class AntigravityBrowserTests(unittest.TestCase):
+class BrowserFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = mb.QApplication.instance() or mb.QApplication(["MiniBrowser test"])
@@ -43,28 +43,37 @@ class AntigravityBrowserTests(unittest.TestCase):
             "download_dir": str(root),
             "bookmarks": [{"title": "Antigravity", "url": self.url}],
         }
-        self.enterContext(patch.dict(sys.modules, antigravity_tab=SimpleNamespace(AntigravityTab=FakePanel)))
+        self.enterContext(patch.dict(
+            sys.modules, antigravity_tab=SimpleNamespace(AntigravityTab=FakePanel),
+            codex_tab=SimpleNamespace(CodexTab=FakePanel),
+        ))
         self.enterContext(patch.multiple(
             mb, PROFILE_DIR=str(root / "profile"), CACHE_DIR=str(root / "cache"),
             load_settings=lambda: settings, save_settings=Mock(),
         ))
         self.win = mb.MiniBrowser()
         self.addCleanup(self.cleanup_window)
+        self.web = self.win.current_browser()
+        ready = QSignalSpy(self.web.loadFinished)
         self.win.resize(640, 480)
         self.win.show()
         self.win.activateWindow()
         QTest.qWait(50)
-        self.web = self.win.current_browser()
+        # Do not let the initial about:blank finish in the middle of a test's navigation.
+        if not ready:
+            self.assertTrue(ready.wait(10000))
 
     def cleanup_window(self):
-        if self.win.antigravity_tab is not None:
-            self.win.antigravity_tab.can_close.return_value = True
+        for panel in self.win.agent_panels():
+            panel.can_close.return_value = True
         self.win.close()
         self.win.shutdown_profile()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         sip.delete(self.win)
         self.app.processEvents()
 
+
+class AntigravityBrowserTests(BrowserFixture):
     def test_button_menu_shortcut_and_moving_tabs_share_one_panel(self):
         win = self.win
         self.assertIsNone(win.antigravity_tab)
@@ -172,7 +181,7 @@ class AntigravityBrowserTests(unittest.TestCase):
         win.active_downloads = [Mock(), Mock()]
         self.addCleanup(win.active_downloads.clear)
         win.refresh_download_button()
-        for width in (540, 455, 420, 360, 320, 640):
+        for width in (540, 455, 420, 360, 320, 640, 1120):
             with self.subTest(width=width):
                 win.resize(width, 514)
                 self.app.processEvents()
