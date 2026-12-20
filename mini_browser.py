@@ -6,7 +6,10 @@ import tempfile
 import urllib.parse
 
 from PyQt6.QtCore import QLocale, QSize, Qt, QTimer, QUrl
-from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence, QPainter, QPixmap
+from PyQt6.QtGui import (
+    QAction, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence,
+    QPainter, QPainterPath, QPixmap,
+)
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -60,7 +63,7 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.2.6"
+APP_VERSION = "0.3.0"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -100,6 +103,11 @@ QToolBar::separator {
     margin: 4px 4px;
 }
 
+QToolBar#NavigationToolBar {
+    padding: 4px;
+    spacing: 2px;
+}
+
 QToolBar QToolButton {
     background: transparent;
     border: none;
@@ -130,6 +138,26 @@ QToolBar#BookmarksToolBar QToolButton {
 QToolButton#DownloadsButton[busy="true"] {
     background-color: #dbeafe;
     color: #174ea6;
+}
+
+QToolBar QToolButton#AntigravityButton {
+    background-color: #edf4ff;
+    color: #1d4d89;
+    border: 1px solid #cddff8;
+    padding: 5px 6px;
+    font-weight: 600;
+}
+
+QToolBar QToolButton#AntigravityButton:hover {
+    background-color: #dceaff;
+}
+
+QToolBar QToolButton#AntigravityButton:pressed {
+    background-color: #cadaf4;
+}
+
+QToolBar QToolButton#AntigravityButton:focus {
+    border-color: #386cb0;
 }
 
 QToolButton:focus {
@@ -257,6 +285,49 @@ QMenu::separator {
 }
 """
 
+# Keep the web chrome light. Scope these colors to the browser frame so native
+# controls (including the agent's own tabs, menus and editors) style themselves.
+AGENT_FRAME = """
+QMainWindow#MiniBrowser, QTabWidget#BrowserTabs::pane, QTabBar#BrowserTabBar {
+    background-color: #202226;
+}
+QMenuBar#BrowserMenu, QToolBar#BookmarksToolBar, QStatusBar#BrowserStatus {
+    background-color: #202226;
+    color: #c6ccd6;
+    border-color: #383d45;
+}
+QMenuBar#BrowserMenu::item:selected, QToolBar#BookmarksToolBar QToolButton:hover,
+QToolButton#NewTabButton:hover {
+    background-color: #363a42;
+}
+QMenuBar#BrowserMenu QMenu, QMainWindow#MiniBrowser > QMenu {
+    background-color: #292d34;
+    color: #eceef1;
+    border-color: #4c525d;
+}
+QMenuBar#BrowserMenu QMenu::item:selected, QMainWindow#MiniBrowser > QMenu::item:selected {
+    background-color: #34577f;
+}
+QMenuBar#BrowserMenu QMenu::item:disabled, QMainWindow#MiniBrowser > QMenu::item:disabled {
+    color: #9ba4b1;
+}
+QMenuBar#BrowserMenu QMenu::separator, QMainWindow#MiniBrowser > QMenu::separator {
+    background-color: #444952;
+}
+QTabBar#BrowserTabBar::tab, QToolBar#BookmarksToolBar QToolButton {
+    color: #c6ccd6;
+    background-color: #272a30;
+}
+QTabBar#BrowserTabBar::tab:hover {
+    background-color: #343840;
+}
+QTabBar#BrowserTabBar::tab:selected {
+    color: #eceef1;
+    background-color: #2b2e34;
+    border-top: 2px solid #8fc1ff;
+}
+"""
+
 
 def resource_path(*parts):
     base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -278,6 +349,26 @@ def toolbar_icon(glyph, fallback, color="#374151"):
     painter.setFont(font)
     painter.setPen(QColor(color))
     painter.drawText(0, 0, 20, 20, Qt.AlignmentFlag.AlignCenter, glyph)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def antigravity_icon(color="#3567ad"):
+    """Two vector sparkles drawn at high resolution for scaled displays."""
+    pixmap = QPixmap(60, 60)
+    pixmap.setDevicePixelRatio(3)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    for x, y, radius in ((8, 11.5, 7.5), (15.5, 4.5, 3.8)):
+        path = QPainterPath()
+        path.moveTo(x, y - radius)
+        shoulder = radius * 0.15
+        for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            path.cubicTo(x + dy * shoulder, y - dx * shoulder,
+                         x + dx * shoulder, y + dy * shoulder,
+                         x + dx * radius, y + dy * radius)
+        painter.fillPath(path, QColor(color))
     painter.end()
     return QIcon(pixmap)
 
@@ -598,6 +689,8 @@ class PopupWindow(QMainWindow):
 class MiniBrowser(QMainWindow):
     def __init__(self, initial_url=None):
         super().__init__()
+        self.setObjectName("MiniBrowser")
+        self.antigravity_tab = None
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(QIcon(resource_path(*APP_ICON_RELATIVE_PATH)))
         self.resize(1280, 840)
@@ -643,7 +736,9 @@ class MiniBrowser(QMainWindow):
         QApplication.instance().aboutToQuit.connect(self.shutdown_profile)
 
         self.tabs = QTabWidget()
+        self.tabs.setObjectName("BrowserTabs")
         self.tabs.setTabBar(TabBar(self.close_tab, self.tabs))
+        self.tabs.tabBar().setObjectName("BrowserTabBar")
         self.tabs.setDocumentMode(True)
         self.tabs.setTabsClosable(True)
         self.tabs.setMovable(True)
@@ -668,6 +763,8 @@ class MiniBrowser(QMainWindow):
         self.setCentralWidget(central_widget)
 
         self.status_bar = self.statusBar()
+        self.status_bar.setObjectName("BrowserStatus")
+        self.menuBar().setObjectName("BrowserMenu")
 
         self.create_actions()
         self.create_toolbar()
@@ -676,6 +773,10 @@ class MiniBrowser(QMainWindow):
         self.create_tab(normalize_url(initial_url or self.home_page))
 
     def closeEvent(self, event):
+        if self.antigravity_tab is not None and not self.antigravity_tab.can_close():
+            event.ignore()
+            return
+        self.shutdown_antigravity()
         # Close owned child windows so they do not keep the profile lock alive after exit.
         for window in list(self.popup_windows) + list(self.source_windows):
             window.close()
@@ -684,6 +785,7 @@ class MiniBrowser(QMainWindow):
     def shutdown_profile(self):
         # Pages must be destroyed before their disk profile is flushed on exit.
         from PyQt6 import sip
+        self.shutdown_antigravity()
         for page in self.findChildren(QWebEnginePage):
             sip.delete(page)
         if not sip.isdeleted(self.profile):
@@ -695,14 +797,14 @@ class MiniBrowser(QMainWindow):
         )
         self.back_action.setShortcut(QKeySequence("Alt+Left"))
         self.back_action.setToolTip("Go back (Alt+Left)")
-        self.back_action.triggered.connect(lambda: self.current_browser().back())
+        self.back_action.triggered.connect(lambda: self.trigger_browser_action(QWebEnginePage.WebAction.Back))
 
         self.forward_action = QAction(
             toolbar_icon("\ue72a", QStyle.StandardPixmap.SP_ArrowForward), "Forward", self
         )
         self.forward_action.setShortcut(QKeySequence("Alt+Right"))
         self.forward_action.setToolTip("Go forward (Alt+Right)")
-        self.forward_action.triggered.connect(lambda: self.current_browser().forward())
+        self.forward_action.triggered.connect(lambda: self.trigger_browser_action(QWebEnginePage.WebAction.Forward))
 
         self.reload_icon = toolbar_icon("\ue72c", QStyle.StandardPixmap.SP_BrowserReload)
         self.stop_icon = toolbar_icon("\ue711", QStyle.StandardPixmap.SP_BrowserStop)
@@ -736,6 +838,16 @@ class MiniBrowser(QMainWindow):
         self.new_tab_action.setToolTip("New tab (Ctrl+T)")
         self.new_tab_action.triggered.connect(lambda: self.create_tab(self.home_page))
 
+        self.antigravity_action = QAction(antigravity_icon(), "Antigravity", self)
+        self.antigravity_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        self.antigravity_action.setToolTip("Open Antigravity (Ctrl+Shift+A)")
+        self.antigravity_action.triggered.connect(self.open_antigravity)
+        self.frame_icons = (
+            (self.antigravity_action, self.antigravity_action.icon(), antigravity_icon("#8fc1ff")),
+            (self.new_tab_action, self.new_tab_action.icon(), toolbar_icon("\ue710", QStyle.StandardPixmap.SP_FileIcon, "#eceef1")),
+            (self.home_action, self.home_action.icon(), toolbar_icon("\ue80f", QStyle.StandardPixmap.SP_DirHomeIcon, "#eceef1")),
+        )
+
         self.close_tab_action = QAction("Close Tab", self)
         self.close_tab_action.setShortcut(QKeySequence("Ctrl+W"))
         self.close_tab_action.setToolTip("Close current tab (Ctrl+W)")
@@ -758,7 +870,7 @@ class MiniBrowser(QMainWindow):
 
         self.stop_action = QAction("Stop Loading", self)
         self.stop_action.setShortcut(QKeySequence("Escape"))
-        self.stop_action.triggered.connect(lambda: self.current_browser().stop())
+        self.stop_action.triggered.connect(lambda: self.trigger_browser_action(QWebEnginePage.WebAction.Stop))
         self.addAction(self.stop_action)
 
         for shortcut, offset in (("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1)):
@@ -784,7 +896,7 @@ class MiniBrowser(QMainWindow):
         self.url_bar.setPlaceholderText("Search or enter address")
         self.url_bar.setAccessibleName("Address or search")
         self.url_bar.setClearButtonEnabled(True)
-        self.url_bar.setMinimumWidth(120)
+        self.url_bar.setMinimumWidth(84)
         self.url_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.url_bar.returnPressed.connect(self.navigate_to_url)
         navbar.addWidget(self.url_bar)
@@ -811,6 +923,13 @@ class MiniBrowser(QMainWindow):
         self.addAction(self.downloads_action)
         self.refresh_download_button()
 
+        navbar.addAction(self.antigravity_action)
+        self.antigravity_button = navbar.widgetForAction(self.antigravity_action)
+        self.antigravity_button.setObjectName("AntigravityButton")
+        self.antigravity_button.setAccessibleName("Open Antigravity")
+        self.antigravity_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.antigravity_button.setMinimumHeight(36)
+
         corner = NewTabCorner(self.tabs)
         corner_layout = QHBoxLayout(corner)
         corner_layout.setContentsMargins(0, 0, 0, 0)
@@ -826,7 +945,11 @@ class MiniBrowser(QMainWindow):
         self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
 
         for action in (self.back_action, self.forward_action, self.reload_action, self.home_action, self.bookmark_action):
-            navbar.widgetForAction(action).setFixedSize(36, 36)
+            # Shrink navigation first so the Antigravity label fits in compact windows.
+            button = navbar.widgetForAction(action)
+            button.setFixedHeight(36)
+            button.setMinimumWidth(32)
+            button.setMaximumWidth(36)
 
         self.navbar = navbar
 
@@ -841,6 +964,7 @@ class MiniBrowser(QMainWindow):
     def create_menus(self):
         file_menu = self.menuBar().addMenu("File")
         file_menu.addAction(self.new_tab_action)
+        file_menu.addAction(self.antigravity_action)
         file_menu.addAction(self.close_tab_action)
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
@@ -859,9 +983,9 @@ class MiniBrowser(QMainWindow):
         settings_menu = self.menuBar().addMenu("Settings")
         settings_menu.addAction(self.home_action)
 
-        set_current_home_action = QAction("Set Current Page as Home", self)
-        set_current_home_action.triggered.connect(self.set_current_page_as_home)
-        settings_menu.addAction(set_current_home_action)
+        self.set_current_home_action = QAction("Set Current Page as Home", self)
+        self.set_current_home_action.triggered.connect(self.set_current_page_as_home)
+        settings_menu.addAction(self.set_current_home_action)
 
         edit_home_action = QAction("Home Page...", self)
         edit_home_action.triggered.connect(self.edit_home_page)
@@ -888,6 +1012,44 @@ class MiniBrowser(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def open_antigravity(self):
+        # Only this explicit user action opens the native client. Web pages,
+        # bookmarks and the external launch protocol always create BrowserViews.
+        if self.antigravity_tab is None:
+            try:
+                from antigravity_tab import AntigravityTab
+
+                panel = AntigravityTab(self.tabs)
+            except (ImportError, OSError) as error:
+                QMessageBox.warning(self, "Antigravity", f"Antigravity 탭을 열 수 없습니다.\n{error}")
+                return None
+            self.antigravity_tab = panel
+            index = self.tabs.addTab(panel, self.antigravity_action.icon(), "Antigravity")
+            self.tabs.setTabToolTip(index, "Antigravity")
+            panel.titleChanged.connect(self.agent_title_changed)
+        self.tabs.setCurrentWidget(self.antigravity_tab)
+        self.antigravity_tab.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        return self.antigravity_tab
+
+    def agent_title_changed(self, title):
+        panel = self.antigravity_tab
+        if panel is None or self.sender() is not panel:
+            return
+        title = title.strip() or "Antigravity"
+        index = self.tabs.indexOf(panel)
+        self.tabs.setTabText(index, title.replace("&", "&&"))
+        self.tabs.setTabToolTip(index, title)
+        if self.tabs.currentWidget() is panel:
+            self.update_window_title(title)
+
+    def shutdown_antigravity(self):
+        panel = self.antigravity_tab
+        if panel is not None:
+            self.antigravity_tab = None
+            panel.shutdown()
+            self.tabs.removeTab(self.tabs.indexOf(panel))
+            panel.deleteLater()
+
     def create_tab(self, url=None, switch=True, load_default=True):
         browser = BrowserView(self, self.tabs)
         page = DownloadPage(self, self.profile, browser)
@@ -911,12 +1073,26 @@ class MiniBrowser(QMainWindow):
 
     def current_browser(self):
         browser = self.tabs.currentWidget()
-        if browser is None:
-            browser = self.create_tab(self.home_page)
-        return browser
+        return browser if isinstance(browser, BrowserView) else None
+
+    def trigger_browser_action(self, action):
+        browser = self.current_browser()
+        if browser is not None:
+            browser.triggerPageAction(action)
 
     def current_tab_changed(self, index):
-        browser = self.tabs.widget(index)
+        native = index >= 0 and self.tabs.widget(index) is self.antigravity_tab
+        if native != self.navbar.isHidden():
+            self.navbar.setVisible(not native)
+            self.setStyleSheet(AGENT_FRAME if native else "")
+            self.tabs.tabBar().setDrawBase(not native)
+            for action, light_icon, dark_icon in self.frame_icons:
+                action.setIcon(dark_icon if native else light_icon)
+            if self.antigravity_tab is not None:
+                self.tabs.setTabIcon(self.tabs.indexOf(self.antigravity_tab), self.antigravity_action.icon())
+            self.status_bar.clearMessage()
+
+        browser = self.current_browser()
         if browser is not None:
             self.update_url(browser.url())
             self.update_window_title(browser.title())
@@ -926,13 +1102,17 @@ class MiniBrowser(QMainWindow):
             else:
                 self.progress_bar.hide()
         else:
+            self.url_bar.clear()
+            self.update_window_title(self.tabs.tabToolTip(index) if native else "")
             self.progress_bar.hide()
         self.update_navigation_actions()
 
     def update_navigation_actions(self):
-        browser = self.tabs.currentWidget()
+        browser = self.current_browser()
         self.back_action.setEnabled(browser is not None and browser.history().canGoBack())
         self.forward_action.setEnabled(browser is not None and browser.history().canGoForward())
+        for action in (self.page_source_action, self.set_current_home_action, self.reload_action, self.stop_action):
+            action.setEnabled(browser is not None)
         loading = browser is not None and bool(browser.property("is_loading"))
         self.reload_action.setIcon(self.stop_icon if loading else self.reload_icon)
         self.reload_action.setText("Stop" if loading else "Reload")
@@ -941,6 +1121,8 @@ class MiniBrowser(QMainWindow):
 
     def reload_or_stop(self):
         browser = self.current_browser()
+        if browser is None:
+            return
         if browser.property("is_loading"):
             browser.stop()
         else:
@@ -993,11 +1175,18 @@ class MiniBrowser(QMainWindow):
         if index < 0 or index >= self.tabs.count():
             return
 
-        if self.tabs.count() <= 1:
-            self.current_browser().setUrl(QUrl(self.home_page))
+        widget = self.tabs.widget(index)
+        if widget is self.antigravity_tab:
+            if widget.can_close():
+                if self.tabs.count() == 1:
+                    self.create_tab(self.home_page)
+                self.shutdown_antigravity()
             return
 
-        widget = self.tabs.widget(index)
+        if self.tabs.count() <= 1:
+            widget.setUrl(QUrl(self.home_page))
+            return
+
         self.tabs.removeTab(index)
         if widget is not None:
             if widget.page() is not None:
@@ -1018,12 +1207,21 @@ class MiniBrowser(QMainWindow):
         if not text:
             return
 
-        self.current_browser().setUrl(QUrl(normalize_url(text)))
+        self.open_web_url(normalize_url(text))
+
+    def open_web_url(self, url):
+        browser = self.current_browser()
+        if browser is None:
+            self.create_tab(url)
+        else:
+            browser.setUrl(QUrl(url))
 
     def navigate_home(self):
-        self.current_browser().setUrl(QUrl(self.home_page))
+        self.open_web_url(self.home_page)
 
     def focus_url_bar(self):
+        if self.current_browser() is None:
+            self.create_tab(load_default=False)
         self.url_bar.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.url_bar.selectAll()
 
@@ -1038,6 +1236,8 @@ class MiniBrowser(QMainWindow):
             pass
 
     def handle_link_hovered(self, url):
+        if self.current_browser() is None:
+            return
         if url:
             self.show_status_message(url, 0)
         else:
@@ -1161,7 +1361,8 @@ class MiniBrowser(QMainWindow):
         self.download_heading.setText("Recent downloads (this session)" if self.download_history else "No downloads this session")
 
     def show_downloads(self):
-        position = self.downloads_button.mapToGlobal(self.downloads_button.rect().bottomRight())
+        anchor = self.downloads_button if self.downloads_button.isVisible() else self.menuBar()
+        position = anchor.mapToGlobal(anchor.rect().bottomRight())
         position.setX(position.x() - self.download_menu.sizeHint().width())
         self.download_menu.popup(position)
 
@@ -1221,7 +1422,12 @@ class MiniBrowser(QMainWindow):
         return False
 
     def open_download_url(self, url, page=None):
-        (page or self.current_browser().page()).download(url)
+        if page is None:
+            browser = self.current_browser()
+            if browser is None:
+                return
+            page = browser.page()
+        page.download(url)
 
     def looks_like_download(self, url):
         path = url.path().lower()
@@ -1247,7 +1453,9 @@ class MiniBrowser(QMainWindow):
         return path.endswith(download_extensions)
 
     def show_page_source(self):
-        self.current_browser().page().toHtml(self.open_source_window)
+        browser = self.current_browser()
+        if browser is not None:
+            browser.page().toHtml(self.open_source_window)
 
     def open_source_window(self, html):
         source_window = SourceWindow(html, self)
@@ -1284,7 +1492,7 @@ class MiniBrowser(QMainWindow):
         return next((i for i, item in enumerate(self.bookmarks) if item["url"] == url), -1)
 
     def update_bookmark_button(self):
-        browser = self.tabs.currentWidget()
+        browser = self.current_browser()
         url = browser.url() if browser is not None else QUrl()
         url_str = url.toString() if url.isValid() else ""
         can_bookmark = bool(url_str) and url.scheme().lower() in BOOKMARK_SCHEMES
@@ -1296,6 +1504,8 @@ class MiniBrowser(QMainWindow):
 
     def toggle_current_bookmark(self):
         browser = self.current_browser()
+        if browser is None:
+            return
         url = browser.url()
         url_str = url.toString()
         if not url.isValid() or url.scheme().lower() not in BOOKMARK_SCHEMES:
@@ -1365,7 +1575,7 @@ class MiniBrowser(QMainWindow):
                 menu_label = metrics.elidedText(title, Qt.TextElideMode.ElideRight, 280).replace("&", "&&")
                 action = self.bookmarks_menu.addAction(menu_label)
                 action.setToolTip(f"{title}\n{url_str}")
-                action.triggered.connect(lambda checked=False, u=url_str: self.current_browser().setUrl(QUrl(u)))
+                action.triggered.connect(lambda checked=False, u=url_str: self.open_web_url(u))
 
                 remove_action = self.remove_bookmark_menu.addAction(menu_label)
                 remove_action.triggered.connect(lambda checked=False, u=url_str: self.remove_bookmark(u))
@@ -1374,7 +1584,7 @@ class MiniBrowser(QMainWindow):
                 button.setText(metrics.elidedText(title, Qt.TextElideMode.ElideRight, 150).replace("&", "&&"))
                 button.setToolTip(f"{title}\n{url_str}")
                 button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-                button.clicked.connect(lambda checked=False, u=url_str: self.current_browser().setUrl(QUrl(u)))
+                button.clicked.connect(lambda checked=False, u=url_str: self.open_web_url(u))
                 button.customContextMenuRequested.connect(
                     lambda pos, b=button, u=url_str: self.show_bookmark_context_menu(b, u, pos)
                 )
@@ -1386,7 +1596,10 @@ class MiniBrowser(QMainWindow):
         self.update_bookmark_button()
 
     def set_current_page_as_home(self):
-        current_url = self.current_browser().url().toString()
+        browser = self.current_browser()
+        if browser is None:
+            return
+        current_url = browser.url().toString()
         if not current_url:
             return
 

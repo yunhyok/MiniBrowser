@@ -1,0 +1,471 @@
+"""MiniBrowser's native Antigravity tab. Only local user actions can open a project."""
+import json
+import os
+from pathlib import Path
+
+from PyQt6.QtCore import QIODevice, QSaveFile, Qt, pyqtSignal
+from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QMenu,
+    QMessageBox,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QToolButton,
+    QWidget,
+)
+
+from agy_client import AcpClient, same_folder
+from agy_files import checked_path
+from agy_transport import find_agy
+from agy_widgets import (
+    STYLE,
+    ElideLabel,
+    box,
+    button,
+    confirm,
+    frame,
+    icon,
+    label,
+    row,
+    symbol,
+    tool,
+)
+from agy_workspace import Workspace, allow_close, status
+
+
+def project_file():
+    return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "MiniBrowser" / "antigravity-projects.json"
+
+
+def load_paths(file):
+    try:
+        with file.open("rb") as stream:
+            roots = json.loads(stream.read(128 * 1024))
+    except (ValueError, OSError, RecursionError):
+        return []
+    if not isinstance(roots, list):
+        return []
+    return [item for item in roots if isinstance(item, str) and Path(item).is_absolute()
+            and not any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in item)][:8]
+
+
+def save_paths(file, roots):
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        out = QSaveFile(str(file))
+        data = json.dumps(roots, ensure_ascii=False).encode("utf-8")
+        return (out.open(QIODevice.OpenModeFlag.WriteOnly)
+                and out.write(data) == len(data) and out.commit())
+    except (OSError, UnicodeError):
+        return False
+
+
+class SessionIndex:
+    """Only IDs associated with deliberately opened folders. Titles stay in the CLI."""
+
+    def __init__(self, file):
+        self.file = file
+        self.by_id = {}
+        self.persisted = True
+        try:
+            with file.open("rb") as stream:
+                items = json.loads(stream.read(1024 * 1024))
+        except (ValueError, OSError, RecursionError):
+            return
+        if isinstance(items, dict):
+            self.by_id = {sid: path for sid, path in items.items() if isinstance(path, str)
+                          and 0 < len(sid) <= 256 and len(path) <= 4096 and Path(path).is_absolute()}
+
+    def remember(self, root, sid):
+        if (not sid or sid in self.by_id or len(sid) > 256 or len(root) > 4096):
+            return
+        if len(self.by_id) >= 1024:
+            self.by_id.pop(next(iter(self.by_id)))
+        self.by_id[sid] = root
+        self.persisted = save_paths(self.file, self.by_id)
+
+    def forget(self, root):
+        self.by_id = {sid: path for sid, path in self.by_id.items() if not same_folder(path, root)}
+        self.persisted = save_paths(self.file, self.by_id)
+
+
+def menu_action(menu, text, callback, glyph=None, enabled=True):
+    action = menu.addAction(text.replace("&", "&&"))
+    if glyph:
+        action.setIcon(icon(glyph))
+    action.setEnabled(enabled)
+    action.triggered.connect(lambda _: callback())
+    return action
+
+
+def popup(parent, name, tip, updater, text="", role=""):
+    control = tool(name, tip, text=text, role=role)
+    menu = QMenu(control)
+    menu.aboutToShow.connect(lambda: updater(menu))
+    control.setMenu(menu)
+    control.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    return control
+
+
+class AntigravityTab(QWidget):
+    titleChanged = pyqtSignal(str)
+
+    def __init__(self, parent=None, *, state_path=None, client_factory=AcpClient):
+        super().__init__(parent)
+        self.setObjectName("AgyTab")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setStyleSheet(STYLE)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.state_path = Path(state_path) if state_path else project_file()
+        self.recent = load_paths(self.state_path)
+        self.sessions = SessionIndex(self.state_path.with_suffix(".sessions.json"))
+        self.client_factory = client_factory
+        self.projects = []
+        self.closed = False
+        self.last_title = "Antigravity"
+        self.keybindings = []
+        layout = box(self, space=0)
+        layout.addWidget(self._header())
+        self.pages = QStackedWidget()
+        self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        layout.addWidget(self.pages, 1)
+        self.home = self._welcome()
+        self.pages.addWidget(self.home)
+        self.setFocusProxy(self.open_btn)
+        self._render_recent()
+        self._sync()
+        self._key("Ctrl+O", self.choose_project)
+        self._key("Ctrl+N", self.new_chat)
+        self._key("Ctrl+B", self.toggle_left)
+        self._key("Ctrl+Alt+B", self.toggle_right)
+        self._key("Ctrl+Shift+F", self.search)
+        self._key("Ctrl+Shift+S", self.export)
+
+    def _key(self, binding, callback):
+        key = QShortcut(QKeySequence(binding), self)
+        key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        key.activated.connect(callback)
+        self.keybindings.append(key)
+
+    def _header(self):
+        header = frame("Header")
+        layout = row(header, (9, 6, 9, 6), 5)
+        self.toggle_history = tool("left", "대화 목록 (Ctrl+B)", self.toggle_left)
+        self.toggle_history.setCheckable(True)
+        layout.addWidget(self.toggle_history)
+        self.folders = popup(self, "folder", "프로젝트 전환", self._project_menu, "프로젝트", "Project")
+        layout.addWidget(self.folders)
+        self.create = tool("new", "새 대화 (Ctrl+N)", self.new_chat)
+        layout.addWidget(self.create)
+        layout.addSpacing(5)
+        self.title = ElideLabel("", "Caption")
+        layout.addWidget(self.title, 1)
+        self.jobs = popup(self, "jobs", "모든 프로젝트의 작업 보기", self._jobs_menu, "작업")
+        layout.addWidget(self.jobs)
+        self.review = tool("right", "파일 · 변경 · 계획 (Ctrl+Alt+B)", self.toggle_right)
+        self.review.setCheckable(True)
+        layout.addWidget(self.review)
+        self.more = popup(self, "more", "대화와 프로젝트 관리", self._more_menu)
+        layout.addWidget(self.more)
+        self.header = header
+        return header
+
+    def _welcome(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        pane = QWidget()
+        pane.setObjectName("Welcome")
+        scroll.setWidget(pane)
+        wrap = row(pane, (20, 12, 20, 12))
+        column = QWidget()
+        column.setMaximumWidth(520)
+        column.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        wrap.addWidget(column)
+        main = box(column, space=10)
+        center = Qt.AlignmentFlag.AlignHCenter
+        main.addStretch(4)
+        main.addWidget(symbol("mark", 66), 0, center)
+        main.addWidget(label("Antigravity", "Hero"), 0, center)
+        desc = label("내 PC의 프로젝트를 열어 코드 작성과 검토를 시작하세요.", "Caption", True)
+        desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        main.addWidget(desc)
+        main.addSpacing(11)
+        self.open_btn = button("프로젝트 폴더 열기", self.choose_project, "folder", True)
+        self.open_btn.setMinimumWidth(210)
+        self.open_btn.setStyleSheet("QPushButton#Primary {min-height:30px; padding:6px 18px; font-size:15px;}")
+        self.open_btn.setToolTip("폴더 선택 (Ctrl+O)")
+        main.addWidget(self.open_btn, 0, center)
+        main.addSpacing(12)
+        self.recent_card = frame("Card")
+        self.recent_layout = box(self.recent_card, (12, 10, 12, 10), 4)
+        main.addWidget(self.recent_card)
+        self.save_note = label("최근 프로젝트 목록을 저장할 수 없습니다.", "Warning", True)
+        self.save_note.hide()
+        main.addWidget(self.save_note)
+        self.cli_note = label("", "Caption", True)
+        self.cli_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        main.addWidget(self.cli_note)
+        help_btn = tool("tools", "CLI 설치 경로와 로그인, 권한 설정 안내", self.help, "연결 방법 및 단축키", size=16)
+        main.addWidget(help_btn, 0, center)
+        main.addStretch(5)
+        return scroll
+
+    def _render_recent(self):
+        while self.recent_layout.count():
+            item = self.recent_layout.takeAt(0).widget()
+            item.hide()
+            item.deleteLater()
+        self.recent_card.setVisible(bool(self.recent))
+        if self.recent:
+            self.recent_layout.addWidget(label("최근 프로젝트", "Section"))
+        for root in self.recent:
+            line = QWidget()
+            layout = row(line, space=4)
+            name = (Path(root).name or root).replace("&", "&&")
+            launch = tool("folder", root, lambda _, p=root: self.open_project(p), name)
+            launch.setMaximumWidth(220)
+            layout.addWidget(launch)
+            layout.addWidget(ElideLabel(str(Path(root).parent), "Quiet"), 1)
+            layout.addWidget(tool("x", "최근 목록에서만 지우기", lambda _, p=root: self._forget(p), size=15))
+            self.recent_layout.addWidget(line)
+        if find_agy():
+            self.cli_note.setText("Antigravity CLI 설치 확인   ·   폴더를 열면 연결됩니다.")
+        else:
+            self.cli_note.setText("Antigravity CLI를 찾지 못했습니다. 설치 경로를 확인하세요.")
+
+    def _forget(self, root):
+        self.recent = [p for p in self.recent if not same_folder(p, root)]
+        self.sessions.forget(root)
+        self.save_note.setVisible(not save_paths(self.state_path, self.recent) or not self.sessions.persisted)
+        self._render_recent()
+
+    def choose_project(self):
+        path = QFileDialog.getExistingDirectory(
+            self, "Antigravity로 작업할 로컬 프로젝트 폴더", str(Path.home()),
+            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks)
+        if path:
+            self.open_project(path)
+
+    def current(self):
+        page = self.pages.currentWidget()
+        return page if isinstance(page, Workspace) else None
+
+    def open_project(self, path):
+        if self.closed:
+            return
+        folder = Path(path)
+        root = str(folder)
+        for existing in self.projects:
+            if same_folder(existing.root, root):
+                self.activate(existing)
+                return
+        try:
+            checked_path(folder, folder, directory=True)
+        except (OSError, ValueError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else "폴더 위치와 접근 권한을 확인하세요."
+            QMessageBox.warning(self, "프로젝트 열기", reason)
+            return
+        if not confirm(self, "이 폴더에서 Antigravity를 실행할까요?",
+                       f"{root}\n\nCLI가 프로젝트 설정을 불러오고 파일 수정과 명령 실행을 할 수 있습니다. "
+                       "파일 내용과 요청은 AI 서비스로 전달될 수 있습니다.\n\n"
+                       "기존 CLI 권한 규칙이 적용되므로 모든 동작에 승인을 묻지는 않습니다. "
+                       "사용이 허용된 신뢰할 수 있는 폴더만 여세요.", "프로젝트 열기"):
+            return
+        project = Workspace(root, self.sessions, self.client_factory)
+        project.changed.connect(self._sync)
+        self.projects.append(project)
+        self.pages.addWidget(project)
+        self.recent = [root] + [p for p in self.recent if not same_folder(p, root)][:7]
+        self.save_note.setVisible(not save_paths(self.state_path, self.recent))
+        self.activate(project)
+        project.start()
+
+    def activate(self, project, chat=None):
+        if project is None:
+            self._render_recent()
+            self.pages.setCurrentWidget(self.home)
+            self.setFocusProxy(self.open_btn)
+        elif project in self.projects:
+            self.pages.setCurrentWidget(project)
+            if chat:
+                project.activate(chat)
+                if chat.pending and chat.width() < 670:
+                    project.show_review("")
+            self.setFocusProxy(project)
+        self._sync()
+        self.setFocus()
+
+    def all_chats(self):
+        return [chat for project in self.projects for chat in project.chats]
+
+    def _sync(self):
+        if self.closed:
+            return
+        project = self.current()
+        active = project is not None
+        chat = project.current() if project else None
+        self.header.setVisible(bool(self.projects))
+        self.toggle_history.setVisible(active)
+        self.create.setVisible(active)
+        self.review.setVisible(active)
+        self.create.setEnabled(bool(project and project.client and project.client.connected))
+        self.review.setEnabled(bool(chat))
+        self.toggle_history.setChecked(bool(project and project.left))
+        self.review.setChecked(bool(project and project.right))
+        name = project.name if project else "프로젝트"
+        width = max(52, min(220, int(self.width() * .26) - 30))
+        name = self.folders.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, width)
+        self.folders.setText(name.replace("&", "&&") + "  ▾")
+        self.folders.setToolTip(project.root if project else "프로젝트 전환")
+        self.title.setText(chat.title if chat else "")
+        chats = self.all_chats()
+        waiting = sum(len(c.pending) for c in chats)
+        working = sum(bool(c.turns) for c in chats)
+        unread = sum(c.new_updates for c in chats)
+        summary = f"승인 {waiting}" if waiting else f"진행 {working}" if working else f"답변 {unread}" if unread else ""
+        self.jobs.setText(summary or "작업")
+        self.jobs.setIcon(icon("clock", "#ffc389") if waiting else icon("jobs"))
+        title = "Antigravity" + (" · " + summary if summary else "")
+        if title != self.last_title:
+            self.last_title = title
+            self.titleChanged.emit(title)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync()
+
+    def toggle_left(self):
+        if project := self.current():
+            project.show_history(not project.left)
+
+    def toggle_right(self):
+        if (project := self.current()) and project.current():
+            project.show_review("" if project.right else "current")
+
+    def new_chat(self):
+        if project := self.current():
+            project.new_chat()
+        else:
+            self.choose_project()
+
+    def search(self):
+        if project := self.current():
+            project.show_history(True)
+            project.search.selectAll()
+
+    def export(self):
+        if (project := self.current()) and project.current():
+            project.current().export()
+
+    def _project_menu(self, menu):
+        menu.clear()
+        menu_action(menu, "프로젝트 폴더 열기    Ctrl+O", self.choose_project, "add")
+        menu_action(menu, "최근 프로젝트", lambda: self.activate(None), "clock")
+        menu.addSeparator()
+        for project in self.projects:
+            text = menu.fontMetrics().elidedText(project.root, Qt.TextElideMode.ElideMiddle, 430)
+            action = menu_action(menu, text, lambda p=project: self.activate(p), "folder")
+            action.setCheckable(True)
+            action.setChecked(project is self.current())
+        if project := self.current():
+            menu.addSeparator()
+            menu_action(menu, "프로젝트 경로 복사", lambda: QApplication.clipboard().setText(project.root), "copy")
+            menu_action(menu, "현재 프로젝트 닫기", self.close_project, "x")
+
+    def _jobs_menu(self, menu):
+        menu.clear()
+        entries = [(p, c) for p in self.projects for c in p.chats if c.has_turn or c.turns or c.pending]
+        if not entries:
+            menu_action(menu, "진행 중인 작업이 없습니다.", lambda: None, enabled=False)
+        for project, chat in sorted(entries, key=lambda pair: (not pair[1].pending, not pair[1].turns)):
+            title = menu.fontMetrics().elidedText(f"{project.name}  /  {chat.title}", Qt.TextElideMode.ElideRight, 360)
+            menu_action(menu, f"{status(chat) or '완료'}    {title}", lambda p=project, c=chat: self.activate(p, c),
+                        "clock" if chat.pending else "jobs" if chat.turns else "chat")
+
+    def _more_menu(self, menu):
+        menu.clear()
+        project = self.current()
+        chat = project.current() if project else None
+        if chat:
+            idle = not chat.turns and not chat.loading and not chat.setting
+            menu_action(menu, "대화 검색    Ctrl+Shift+F", self.search, "left")
+            menu_action(menu, "현재 대화에서 분기", project.fork, "fork",
+                        idle and chat.ready and chat.has_turn and project.client.can("fork"))
+            menu_action(menu, "대화 저장    Ctrl+Shift+S", self.export, "file", chat.has_turn)
+            menu_action(menu, "대화 닫기", project.close_chat, "x", idle)
+            menu.addSeparator()
+            for key, name, glyph in (("files", "프로젝트 파일", "folder"), ("diff", "변경 비교", "diff"),
+                                     ("plan", "작업 계획", "plan")):
+                menu_action(menu, name, lambda s=key: project.show_review(s), glyph)
+            menu.addSeparator()
+        if project:
+            menu_action(menu, "프로젝트 다시 연결", project.reconnect, "refresh", not project.client.starting)
+            menu_action(menu, "현재 프로젝트 닫기", self.close_project, "x")
+        menu_action(menu, "연결 방법 및 단축키", self.help, "tools")
+
+    def help(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("MiniBrowser · Antigravity")
+        dlg.resize(min(525, max(310, self.width() - 32)), min(550, max(252, self.height() - 20)))
+        layout = box(dlg, (14, 14, 14, 14))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        pane = QWidget()
+        scroll.setWidget(pane)
+        layout.addWidget(scroll)
+        content = box(pane, (6, 6, 9, 6), 7)
+        path = find_agy()
+        sections = [
+            ("Antigravity CLI", path or "공식 CLI를 설치해 주세요. 기본 설치 위치는 %LOCALAPPDATA%\\agy\\bin\\agy.exe입니다."),
+            ("로그인과 연결", ("PowerShell에서 agy login으로 로그인하세요. 프로젝트를 열면 agy acp가 시작됩니다. "
+             "연결이 끊기면 우측 상단 메뉴에서 프로젝트 다시 연결을 선택하세요.")),
+            ("로컬 프로젝트와 권한", ("CLI가 파일을 읽고 수정하며 명령을 실행합니다. 각 작업에는 기존 CLI 권한 규칙이 적용됩니다. "
+             "표시된 승인 요청은 이번 한 번만 허용하거나 거부할 수 있습니다. 같은 폴더의 여러 대화는 실제 파일을 공유합니다.")),
+            ("대화 기록과 변경", ("MiniBrowser에서 연 대화는 폴더별로 표시합니다. 그 외 대화는 CLI 기록에서 선택하세요. "
+             "데스크톱 앱 기록은 CLI의 /resume → Other에서 가져올 수 있는지 확인하세요. "
+             "변경 비교와 작업 계획은 CLI가 전달한 항목만 표시합니다.")),
+            ("단축키", ("Ctrl+O    프로젝트 열기\nCtrl+N    새 대화\nCtrl+B    대화 목록\nCtrl+Alt+B    파일 · 변경 · 계획\n"
+             "Ctrl+Shift+F    대화 검색\nCtrl+Shift+S    대화 저장\nEnter    전송 또는 지시 추가\nShift+Enter    줄바꿈")),
+        ]
+        for heading, desc in sections:
+            content.addWidget(label(heading, "Strong"))
+            body = label(desc, "Caption", True)
+            body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            content.addWidget(body)
+            content.addSpacing(8)
+        content.addStretch()
+        layout.addWidget(button("닫기", dlg.accept), 0, Qt.AlignmentFlag.AlignRight)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def close_project(self):
+        project = self.current()
+        if not project or not allow_close(self, project.chats):
+            return
+        project.shutdown()
+        self.projects.remove(project)
+        self.pages.removeWidget(project)
+        project.deleteLater()
+        self.activate(self.projects[-1] if self.projects else None)
+
+    def can_close(self):
+        return self.closed or allow_close(self, self.all_chats())
+
+    def shutdown(self):
+        if self.closed:
+            return
+        self.closed = True
+        for project in self.projects:
+            project.shutdown()
+
+    def closeEvent(self, event):
+        if self.can_close():
+            self.shutdown()
+            super().closeEvent(event)
+        else:
+            event.ignore()

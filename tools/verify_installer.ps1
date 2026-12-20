@@ -4,7 +4,7 @@ $root = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 if (-not $ISCC) { $ISCC = (Get-Command ISCC.exe -ErrorAction Stop).Source }
 $validationName = "MiniBrowser.Validation.$([guid]::NewGuid().ToString('N'))"
 $validationRoot = Join-Path ([IO.Path]::GetTempPath()) $validationName
-$installDir = Join-Path $validationRoot "Install"
+$installDir = Join-Path $validationRoot "Custom install 테스트"
 $registryKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${validationName}_is1"
 $browserKey = "HKCU:\Software\Clients\StartMenuInternet\$validationName"
 $capabilitiesPath = "Software\Clients\StartMenuInternet\$validationName\Capabilities"
@@ -110,7 +110,7 @@ function Assert-Installed {
     /DMyOutputBaseFilename=MiniBrowserValidation "/DMyAppVersion=$version" (Join-Path $root "installer\MiniBrowser.iss")
 if ($LASTEXITCODE -ne 0) { throw "Validation installer compilation failed." }
 $setup = Join-Path $validationRoot "MiniBrowserValidation.exe"
-$arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS',
+$arguments = @('/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS',
     "/DIR=`"$installDir`"", "/GROUP=`"$validationName`"", '/TASKS=desktopicon')
 Invoke-CheckedInstaller $setup ($arguments + "/LOG=`"$validationRoot\install.log`"")
 Assert-Installed

@@ -1,0 +1,490 @@
+"""One user-selected project, its ACP connection, and independent live conversations."""
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QSizePolicy,
+    QSplitter,
+    QStackedWidget,
+    QWidget,
+)
+
+from agy_chat import Conversation
+from agy_client import AcpClient, label_text, object_list, same_folder
+from agy_widgets import ElideLabel, box, button, confirm, icon, label, row, symbol, tool
+
+
+def draft(chat):
+    return bool(chat.composer.edit.toPlainText().strip() or chat.composer.files)
+
+
+def status(chat):
+    if chat.pending:
+        return "승인 대기"
+    if chat.cancelling:
+        return "중지 중"
+    if chat.turns:
+        return "진행 중"
+    if chat.loading:
+        return "준비 중"
+    if not chat.ready:
+        return "연결 끊김"
+    if chat.new_updates:
+        return "새 답변"
+    return ""
+
+
+def allow_close(owner, chats):
+    jobs = sum(bool(c.turns) for c in chats)
+    drafts = sum(draft(c) for c in chats)
+    if not jobs and not drafts:
+        return True
+    lines = []
+    if jobs:
+        lines.append(f"진행 중인 작업 {jobs}개에 중지를 요청합니다. 이미 적용된 변경은 유지됩니다.")
+    if drafts:
+        lines.append(f"보내지 않은 메시지 또는 첨부가 있는 대화 {drafts}개가 닫힙니다. 초안은 사라집니다.")
+    return confirm(owner, "Antigravity 닫기", "\n\n".join(lines), "닫기")
+
+
+class Workspace(QWidget):
+    changed = pyqtSignal()
+
+    def __init__(self, root, sessions, client_factory=AcpClient):
+        super().__init__()
+        self.root = root
+        self.sessions = sessions
+        self.name = Path(root).name or root
+        self.factory = client_factory
+        self.client = None
+        self.closed = False
+        self.chats = []
+        self.history = {}
+        self.cursor = ""
+        self.early = {}
+        self.listing = False
+        self.left_pref = self.right_pref = None
+        self.left = self.right = False
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.setHandleWidth(2)
+        self.split.setChildrenCollapsible(False)
+        box(self).addWidget(self.split)
+        self.rail = self._sidebar()
+        self.split.addWidget(self.rail)
+        self.stack = QStackedWidget()
+        self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.split.addWidget(self.stack)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([230, 820])
+        self.cover = QWidget()
+        layout = box(self.cover, (18, 18, 18, 18), 12)
+        layout.addStretch()
+        center = Qt.AlignmentFlag.AlignHCenter
+        layout.addWidget(symbol("mark", 54), 0, center)
+        self.headline = label("Antigravity 연결 중…", "Title")
+        layout.addWidget(self.headline, 0, center)
+        self.info = label("", "Caption", True)
+        self.info.setMaximumWidth(540)
+        self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.info)
+        self.retry = button("다시 연결", self.reconnect, "refresh", True)
+        self.retry.hide()
+        layout.addWidget(self.retry, 0, center)
+        layout.addStretch()
+        self.stack.addWidget(self.cover)
+        self.setFocusProxy(self.stack)
+        self._refresh_view()
+
+    def _sidebar(self):
+        rail = QWidget()
+        rail.setObjectName("Rail")
+        rail.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        rail.setMinimumWidth(175)
+        rail.setMaximumWidth(396)
+        layout = box(rail, (10, 12, 10, 9), 8)
+        self.new_btn = button("새 대화", self.new_chat, "new", True)
+        self.new_btn.setToolTip("새 대화 (Ctrl+N)")
+        layout.addWidget(self.new_btn)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("대화 검색")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
+        self.search.returnPressed.connect(self._first_match)
+        layout.addWidget(self.search)
+        heading = row(margins=(5, 2, 0, 0))
+        heading.addWidget(label("프로젝트 대화", "Section"))
+        heading.addStretch()
+        self.refresh = tool("refresh", "CLI 대화 기록 새로 고침", self.refresh_history, size=16)
+        heading.addWidget(self.refresh)
+        layout.addLayout(heading)
+        self.list = QListWidget()
+        self.list.setAccessibleName("현재 프로젝트 대화")
+        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.itemClicked.connect(self._choose)
+        self.list.itemActivated.connect(self._choose)
+        layout.addWidget(self.list, 1)
+        self.archive = button("CLI 기록", self._refresh_view, "clock")
+        self.archive.setCheckable(True)
+        self.archive.setToolTip("기존 CLI 기록은 작업 폴더를 확인한 뒤 가져오세요.")
+        self.archive.hide()
+        layout.addWidget(self.archive)
+        self.history_note = label("", "Caption", True)
+        self.history_note.hide()
+        layout.addWidget(self.history_note)
+        self.older = button("이전 대화 더 보기", lambda: self.refresh_history(True))
+        self.older.hide()
+        layout.addWidget(self.older)
+        self.connection = ElideLabel("연결 중", "Quiet")
+        layout.addWidget(self.connection)
+        return rail
+
+    def current(self):
+        page = self.stack.currentWidget()
+        return page if isinstance(page, Conversation) else None
+
+    def lookup(self, sid):
+        return next((c for c in self.chats if sid and c.sid == sid), None)
+
+    def _connect(self):
+        self.client = self.factory(self.root, self)
+        self.client.ready.connect(self._ready)
+        self.client.failed.connect(self._failed)
+        self.client.updated.connect(self._update)
+        self.client.permission.connect(self._permission)
+        self.headline.setText("Antigravity 연결 중…")
+        self.info.setText("선택한 프로젝트에서 로컬 CLI를 시작합니다.")
+        self.connection.setText("연결 중…")
+        self.retry.hide()
+        self.listing = False
+        self.early.clear()
+        self._refresh_view()
+        self.client.start()
+
+    def start(self):
+        if not self.client and not self.closed:
+            self._connect()
+
+    def reconnect(self):
+        if self.closed or self.client and self.client.starting:
+            return
+        if any(c.turns for c in self.chats) and not confirm(
+            self, "프로젝트 다시 연결", "이 폴더에서 진행 중인 모든 작업에 중지를 요청합니다.\n"
+            "이미 적용된 변경은 유지됩니다. 다른 프로젝트의 작업은 계속됩니다.", "다시 연결"
+        ):
+            return
+        if self.client:
+            self.client.shutdown()
+            self.client.deleteLater()
+        for chat in self.chats:
+            chat.offline("프로젝트에 다시 연결한 후 대화를 다시 열 수 있습니다.")
+        self._connect()
+
+    def _ready(self):
+        if self.closed:
+            return
+        self.connection.setText(f"●   agy {self.client.version}  ·  연결됨")
+        self.refresh_history()
+        if self.current():
+            self._reload(self.current())
+        else:
+            self.new_chat()
+
+    def _failed(self, message):
+        if self.closed:
+            return
+        self.headline.setText("연결을 확인하세요")
+        self.info.setText(message)
+        self.retry.show()
+        self.connection.setText("연결 끊김")
+        self.listing = False
+        self.early.clear()
+        for chat in self.chats:
+            chat.offline(message)
+        self._refresh_view()
+
+    def refresh_history(self, more=False):
+        client = self.client
+        if not client or not client.connected or self.listing or not client.can("list"):
+            return
+        self.listing = True
+        self.refresh.setEnabled(False)
+        self.older.setEnabled(False)
+        self.history_note.hide()
+
+        def loaded(result):
+            if not more:
+                self.history.clear()
+            for item in object_list(result.get("sessions")):
+                sid = item.get("sessionId")
+                if isinstance(sid, str) and sid and same_folder(item.get("cwd"), self.root):
+                    title = label_text(item.get("title"))
+                    if title:
+                        self.history[sid] = (title, label_text(item.get("updatedAt"), 10))
+            cursor = result.get("nextCursor")
+            self.cursor = cursor if isinstance(cursor, str) else ""
+            self.listing = False
+            self._refresh_view()
+
+        def failed(message):
+            self.history_note.setText(message)
+            self.history_note.show()
+            self.listing = False
+            self._refresh_view()
+
+        client.list_sessions(self.cursor if more else "", loaded, failed)
+
+    def _refresh_view(self):
+        if self.closed:
+            return
+        client = self.client
+        ready = bool(client and client.connected)
+        self.new_btn.setEnabled(ready)
+        self.refresh.setEnabled(ready and client.can("list") and not self.listing)
+        self.older.setVisible(ready and bool(self.cursor))
+        self.older.setEnabled(not self.listing)
+        here = self.current()
+        bar = self.list.verticalScrollBar()
+        old_scroll = bar.value()
+        self.list.clear()
+        for chat in self.chats:
+            if chat.ready and chat.has_turn:
+                self.sessions.remember(self.root, chat.sid)
+            note = status(chat)
+            title = f"{note}  ·  {chat.title}" if note else chat.title
+            glyph, color = ("clock", "#ffc389") if chat.pending else ("jobs", "#98c9ff") if chat.turns else (
+                "chat", "#9fcaff" if chat.new_updates or chat is here else "#aab3c1")
+            item = QListWidgetItem(icon(glyph, color), title)
+            item.setData(Qt.ItemDataRole.UserRole, chat)
+            if "<" not in title:
+                item.setToolTip(title)
+            self.list.addItem(item)
+            if chat is here:
+                self.list.setCurrentItem(item)
+        live = {c.sid for c in self.chats}
+        others = 0
+        for sid, (title, date) in self.history.items():
+            if sid not in live:
+                owner = self.sessions.by_id.get(sid)
+                if owner and not same_folder(owner, self.root):
+                    continue
+                if not owner:
+                    others += 1
+                    if not self.archive.isChecked():
+                        continue
+                item = QListWidgetItem(icon("clock", "#939eae"), title if owner else "CLI  ·  " + title)
+                if "<" not in title + date:
+                    item.setToolTip(f"{title}\n{date}".strip())
+                item.setData(Qt.ItemDataRole.UserRole, sid)
+                self.list.addItem(item)
+        self.archive.setVisible(bool(others))
+        self.archive.setText(("CLI 기록 접기" if self.archive.isChecked() else "CLI 기록 보기") + f" ({others})")
+        if not self.sessions.persisted:
+            self.history_note.setText("대화와 프로젝트의 연결 정보를 저장할 수 없습니다.")
+            self.history_note.show()
+        self._filter(self.search.text())
+        bar.setValue(old_scroll)
+        self.changed.emit()
+
+    def _filter(self, query):
+        for n in range(self.list.count()):
+            item = self.list.item(n)
+            item.setHidden(query.casefold() not in item.text().casefold())
+
+    def _first_match(self):
+        for n in range(self.list.count()):
+            item = self.list.item(n)
+            if not item.isHidden():
+                self._choose(item)
+                return
+
+    def _choose(self, item):
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(key, Conversation):
+            self.activate(key)
+        elif key in self.history and self.client.connected and self.client.can("load"):
+            owner = self.sessions.by_id.get(key)
+            if owner and not same_folder(owner, self.root):
+                self._refresh_view()
+                return
+            if not owner and not confirm(
+                self, "CLI 대화 불러오기",
+                f"{self.history[key][0]}\n\n이전 CLI 기록은 원래 프로젝트 정보가 없을 수 있습니다.\n"
+                f"아래 폴더에서 이어갈 대화인지 확인하세요.\n\n{self.root}", "이 폴더에서 열기"
+            ):
+                self._refresh_view()
+                return
+            self.open_chat(key)
+
+    def activate(self, chat):
+        if chat not in self.chats:
+            return
+        self.stack.setCurrentWidget(chat)
+        self.setFocusProxy(chat)
+        chat.new_updates = False
+        self.search.clear()
+        if self.width() < 690:
+            self.left_pref = False
+        self._arrange()
+        if chat.isVisible():
+            chat.setFocus()
+        self._refresh_view()
+
+    def new_chat(self):
+        if not self.client or not self.client.connected:
+            return
+        for chat in self.chats:
+            if (chat.ready or chat.loading) and not chat.has_turn and not draft(chat) and not chat.turns:
+                self.activate(chat)
+                return
+        self.open_chat()
+
+    def fork(self):
+        chat = self.current()
+        if (chat and chat.ready and chat.has_turn and not chat.turns
+                and not chat.setting and self.client.can("fork")):
+            self.open_chat(chat.sid, fork=True)
+
+    def _reload(self, chat):
+        if chat not in self.chats or chat.loading or chat.ready:
+            return
+        if not self.client.connected:
+            self.reconnect()
+            return
+        self.open_chat(chat.sid, replace=chat)
+
+    def open_chat(self, sid="", *, fork=False, replace=None):
+        if not self.client.connected:
+            return
+        live = self.lookup(sid)
+        if live and not fork and not replace:
+            self.activate(live)
+            return
+        title = replace.title if replace else self.history.get(sid, ("새 대화", ""))[0]
+        if fork:
+            title = "분기 · " + (live.title if live else title)
+        chat = Conversation(self.client, "" if fork else sid, title)
+        if replace:
+            chat.composer.edit.setPlainText(replace.composer.edit.toPlainText())
+            for file in replace.composer.files:
+                chat.composer.add(file)
+            self._remove(replace)
+        self.stack.addWidget(chat)
+        self.chats.insert(0, chat)
+        chat.changed.connect(self._refresh_view)
+        chat.reloadRequested.connect(lambda: self._reload(chat))
+        chat.reviewRequested.connect(lambda section: self.show_review(section))
+        self.activate(chat)
+
+        def loaded(result):
+            actual = result.get("sessionId", chat.sid)
+            if (not isinstance(actual, str) or not actual or (chat.sid and actual != chat.sid)
+                    or self.lookup(actual) not in (None, chat)):
+                fail("CLI가 대화 식별자를 확인하지 못했습니다. 프로젝트를 다시 연결하세요.")
+                return
+            chat.sid = actual
+            for update in self.early.pop(actual, []):
+                chat.update_event(update)
+            if fork:
+                chat.has_turn = True
+                chat.thread.notice("원본의 대화 문맥을 이어받았습니다. 이곳에서 보낸 메시지는 새 대화에만 남습니다.")
+            chat.opened(result)
+            if sid and not fork:
+                self.sessions.remember(self.root, chat.sid)
+            self._refresh_view()
+
+        def fail(message):
+            chat.offline(message)
+
+        self.client.open_session(loaded, fail, sid, fork)
+
+    def _remove(self, chat):
+        self.chats.remove(chat)
+        self.stack.removeWidget(chat)
+        chat.deleteLater()
+
+    def close_chat(self):
+        chat = self.current()
+        if not chat or chat.turns or chat.loading or chat.setting or not allow_close(self, [chat]):
+            return
+        if chat.sid:
+            self.client.close_session(chat.sid)
+            if chat.has_turn:
+                self.history[chat.sid] = (chat.title, "")
+        self._remove(chat)
+        if self.chats:
+            self.activate(self.chats[0])
+        elif self.client.connected:
+            self.new_chat()
+        else:
+            self._refresh_view()
+
+    def _update(self, sid, data):
+        if self.closed:
+            return
+        chat = self.lookup(sid)
+        if chat:
+            chat.update_event(data)
+        elif (any(c.loading and not c.sid for c in self.chats) and len(self.early) < 10
+              and data.get("sessionUpdate") in ("available_commands_update", "config_option_update", "current_mode_update")):
+            # Some versions of agy publish their command list before answering session/new.
+            queue = self.early.setdefault(sid, [])
+            if len(queue) < 8:
+                queue.append(data)
+
+    def _permission(self, sid, ident, params):
+        chat = self.lookup(sid)
+        if chat and not self.closed:
+            chat.ask(ident, params)
+        else:
+            self.client.decide(sid, ident, None)
+
+    def show_history(self, visible):
+        self.left_pref = visible
+        if visible and self.width() < 960:
+            self.right_pref = False
+        self._arrange()
+        if visible:
+            self.search.setFocus()
+        elif self.current():
+            self.current().setFocus()
+
+    def show_review(self, section):
+        self.right_pref = bool(section)
+        if section and self.width() < 960:
+            self.left_pref = False
+        self._arrange()
+        if self.current():
+            if section and section != "current":
+                self.current().review.select_section(section)
+            elif not section:
+                self.current().setFocus()
+
+    def _arrange(self):
+        width = self.width()
+        self.left = width >= 800 if self.left_pref is None else self.left_pref
+        self.right = width >= 1120 if self.right_pref is None else self.right_pref
+        if self.left and self.right and width < 960:
+            self.left = False
+        self.rail.setMaximumWidth(16777215 if width < 690 else 396)
+        self.rail.setVisible(self.left)
+        self.stack.setVisible(not (self.left and width < 690))
+        if self.current():
+            self.current().toggle_review(self.right)
+        self.changed.emit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange()
+
+    def shutdown(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.client:
+            self.client.shutdown()
