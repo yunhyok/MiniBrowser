@@ -139,6 +139,23 @@ class ReviewTest(unittest.TestCase):
         panel.compare.click()
         self.assertIn("프로젝트 안", panel._diff_note.text())
 
+    @unittest.skipUnless(os.name == "nt", "Windows drive paths from agy")
+    def test_cli_absolute_diff_compares_inside_project_only(self):
+        target = self.root / "작업 결과.txt"
+        target.write_bytes(b"after\n")
+        self.panel.add_diff("/" + target.as_posix(), "before\n", "after\n", "1")
+        self.show("diff")
+        self.panel.compare.click()
+        self.assertEqual(self.panel._diff_note.text(), "현재 디스크 파일과 제안 내용이 일치합니다.")
+        self.assertEqual(self.panel._diff_preview.name.path, target.as_posix())
+        for i, path in enumerate(("/" + (self.root.parent / "other.txt").as_posix(),
+                                  "/" + (self.root / ".." / "other.txt").as_posix(), "//server/share/file"), 2):
+            with self.subTest(path=path), patch.object(Path, "open", side_effect=AssertionError("Probed unsafe path")):
+                self.panel.add_diff(path, "a", "b", str(i))
+                self.panel.select_change(str(i))
+                self.panel.compare.click()
+                self.assertIn("프로젝트 안", self.panel._diff_note.text())
+
     def test_preview_bounds_encoding_and_non_text(self):
         target = self.root / "문자.txt"
         for encoding in ("cp949", "utf-16", "utf-8-sig"):

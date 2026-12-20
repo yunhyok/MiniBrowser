@@ -231,14 +231,14 @@ class Conversation(QWidget):
         self._fit_controls()
 
     def opened(self, result):
+        # Focus belongs to Workspace.activate. A delayed reply must not take
+        # it back from the address bar or another control.
         self.ready = True
         self.loading = False
         self.options = supported_options(result)
         self.composer.set_options(self.options)
         self._sync()
         self.thread.bottom()
-        if self.isVisible():
-            self.composer.edit.setFocus()
 
     def offline(self, reason):
         self.loading = self.ready = self.cancelling = False

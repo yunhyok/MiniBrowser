@@ -11,6 +11,7 @@ from PyQt6.QtCore import QCoreApplication, QEvent, Qt
 from PyQt6.QtTest import QTest
 
 import mini_browser as mb
+from test_agy_client import CAPS, CONFIG, make_client
 
 PEER = r"""
 import json
@@ -67,6 +68,54 @@ class BrowserAcpIntegration(unittest.TestCase):
             QTest.qWait(20)
         self.assertTrue(predicate())
 
+    def test_delayed_project_and_chat_do_not_capture_address_bar_input(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        self.enterContext(patch.multiple(
+            mb, PROFILE_DIR=str(folder / "profile"), CACHE_DIR=str(folder / "cache"),
+            load_settings=lambda: {"home_page": "about:blank", "download_dir": str(folder), "bookmarks": []},
+            save_settings=Mock(),
+        ))
+        self.enterContext(patch("antigravity_tab.project_file", return_value=folder / "folders.json"))
+        self.enterContext(patch("antigravity_tab.confirm", return_value=True))
+        win = mb.MiniBrowser()
+        try:
+            win.show()
+            win.activateWindow()
+            QTest.qWait(50)
+            web = win.current_browser()
+            tab = win.open_antigravity()
+            tab.client_factory = make_client
+            tab.open_project(folder)
+            workspace = tab.current()
+            wire = workspace.client.wire
+            win.focus_url_bar()
+            self.app.processEvents()
+            QTest.keyClicks(win.url_bar, "about:")
+            wire.reply("initialize", CAPS)
+            wire.reply("session/list", {"sessions": []})
+            self.assertIs(win.focusWidget(), win.url_bar)
+            QTest.keyClicks(win.focusWidget(), "blank")
+            wire.reply("session/new", {"sessionId": "first", "configOptions": CONFIG})
+            self.assertIs(win.focusWidget(), win.url_bar)
+            self.assertEqual(win.url_bar.text(), "about:blank")
+            self.assertFalse(workspace.current().composer.edit.toPlainText())
+            win.tabs.tabBar().moveTab(1, 0)
+            self.assertEqual(win.url_bar.text(), "about:blank")
+            self.assertIs(win.focusWidget(), win.url_bar)
+            QTest.keyClick(win.url_bar, Qt.Key.Key_Return)
+            self.assertEqual(win.tabs.count(), 3)
+            self.assertIsNot(win.current_browser(), web)
+            self.assertFalse(wire.sent("session/prompt"))
+            win.antigravity_button.click()
+            self.assertIs(win.focusWidget(), workspace.current().composer.edit)
+        finally:
+            win.shutdown_antigravity()
+            win.close()
+            win.shutdown_profile()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            sip.delete(win)
+            self.app.processEvents()
+
     def test_native_tab_isolated_write_requires_approval_while_web_tab_is_open(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
         root = folder / "테스트 프로젝트"
@@ -95,11 +144,16 @@ class BrowserAcpIntegration(unittest.TestCase):
             chat = p.current()
             chat.populate("첫 번째 수정")
             chat.composer.send.click()
-            win.tabs.setCurrentIndex(0)
+            win.antigravity_button.click()
             self.wait_for(lambda: bool(chat.pending))
+            self.assertIs(win.current_browser(), win.tabs.widget(0))
+            self.assertEqual(win.tabs.count(), 2)
             self.assertIn("승인 1", win.tabs.tabText(win.tabs.indexOf(tab)))
             self.assertEqual(target.read_bytes(), b"original")
-            win.open_antigravity()
+            bar = win.tabs.tabBar()
+            QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(win.tabs.indexOf(tab)).center())
+            self.assertIs(win.tabs.currentWidget(), tab)
+            self.assertIs(tab.current().current(), chat)
             chat.permission.deny.click()
             self.wait_for(lambda: chat.turns == 0)
             self.assertEqual(target.read_bytes(), b"original")

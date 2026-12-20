@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from PyQt6 import sip
 from PyQt6.QtCore import QCoreApplication, QEvent, Qt, pyqtSignal
-from PyQt6.QtTest import QTest
+from PyQt6.QtTest import QSignalSpy, QTest
 
 import mini_browser as mb
 
@@ -80,7 +80,9 @@ class AntigravityBrowserTests(unittest.TestCase):
         self.assertIsInstance(panel, FakePanel)
         self.assertIs(win.tabs.currentWidget(), panel)
         self.assertIsNone(win.current_browser())
-        self.assertTrue(win.navbar.isHidden())
+        self.assertTrue(win.navbar.isVisible())
+        self.assertTrue(win.url_bar.isVisible())
+        self.assertEqual(win.antigravity_button.text(), "웹 탭으로")
         self.assertFalse(win.tabs.tabIcon(1).isNull())
         self.assertTrue(win.new_tab_button.isVisible())
         self.assertEqual(win.windowTitle(), f"Antigravity — {mb.APP_DISPLAY_NAME}")
@@ -99,6 +101,9 @@ class AntigravityBrowserTests(unittest.TestCase):
         QTest.keyClick(win.url_bar, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
         self.assertIs(win.tabs.currentWidget(), panel)
         self.assertEqual(win.windowTitle(), f"Antigravity · 프로젝트 — {mb.APP_DISPLAY_NAME}")
+        QTest.keyClick(panel.editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        self.assertIs(win.current_browser(), self.web)
+        self.assertEqual(win.antigravity_button.text(), "Antigravity")
         win.antigravity_action.trigger()
         self.assertIs(win.focusWidget(), panel.editor)
         self.assertEqual(panel.editor.toPlainText(), "draft")
@@ -107,6 +112,162 @@ class AntigravityBrowserTests(unittest.TestCase):
         self.assertIs(win.current_browser(), self.web)
         QTest.keyClick(win.url_bar, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
         self.assertIs(win.tabs.currentWidget(), panel)
+
+    def test_same_strip_keeps_web_page_and_input_state_between_clicks(self):
+        win, web = self.win, self.web
+        loaded = QSignalSpy(web.loadFinished)
+        web.setHtml("<title>Notebook</title><input id='draft'><div style='height:5000px'></div>")
+        self.assertTrue(loaded.wait(10000))
+        answers = []
+        web.page().runJavaScript("document.getElementById('draft').value='working'; window.scrollTo(0, 500); 1",
+                                 answers.append)
+        for _ in range(200):
+            if answers:
+                break
+            QTest.qWait(10)
+        self.assertEqual(answers, [1])
+        started = QSignalSpy(web.loadStarted)
+        button = win.antigravity_button
+        bar = win.tabs.tabBar()
+        win.resize(455, 514)
+        self.app.processEvents()
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        panel = win.antigravity_tab
+        panel.editor.setPlainText("작성 중")
+        self.app.processEvents()
+
+        def positions():
+            return (bar.mapTo(win, bar.rect().topLeft()), button.geometry(),
+                    win.url_bar.geometry(), win.bookmarks_bar.geometry())
+
+        initial = positions()
+        self.assertTrue(button.isVisible())
+        self.assertTrue(win.navbar.rect().contains(button.geometry()))
+        for target in (web, panel, web, panel):
+            rect = bar.tabRect(win.tabs.indexOf(target))
+            self.assertTrue(bar.rect().contains(rect.center()))
+            QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=rect.center())
+            self.app.processEvents()
+            self.assertIs(win.tabs.currentWidget(), target)
+            self.assertEqual(positions(), initial)
+            self.assertEqual(win.tabs.count(), 2)
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        self.assertIs(win.current_browser(), web)
+        self.assertEqual(panel.editor.toPlainText(), "작성 중")
+        self.assertEqual(len(started), 0)
+        answers.clear()
+        web.page().runJavaScript("[document.getElementById('draft').value, window.scrollY]", answers.append)
+        for _ in range(200):
+            if answers:
+                break
+            QTest.qWait(10)
+        self.assertEqual(answers, [["working", 500]])
+        win.tab_load_started(web)
+        self.app.processEvents()
+        self.assertEqual(positions(), initial)
+        win.tab_load_finished(web, True)
+
+    def test_web_switch_remains_reachable_at_compact_widths(self):
+        win = self.win
+        win.active_downloads = [Mock(), Mock()]
+        self.addCleanup(win.active_downloads.clear)
+        win.refresh_download_button()
+        for width in (540, 455, 420, 360, 320, 640):
+            with self.subTest(width=width):
+                win.resize(width, 514)
+                self.app.processEvents()
+                button = win.antigravity_button
+                self.assertTrue(button.isVisible())
+                self.assertTrue(win.navbar.rect().contains(button.geometry()))
+                bounds = button.geometry()
+                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertIs(win.tabs.currentWidget(), win.antigravity_tab)
+                self.assertTrue(button.isVisible())
+                self.assertEqual(bounds, button.geometry())
+                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                self.assertIs(win.current_browser(), self.web)
+                self.assertEqual(win.tabs.count(), 2)
+        self.assertEqual(button.toolButtonStyle(), Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.assertTrue(win.downloads_button.isVisible())
+
+    def test_return_to_recent_web_after_drag_close_and_background_tab(self):
+        win = self.win
+        second = win.create_tab("about:blank#2")
+        extra = [win.create_tab("about:blank", switch=False) for _ in range(6)]
+        panel = win.open_antigravity()
+        self.assertEqual(win.tabs.indexOf(panel), win.tabs.indexOf(second) + 1)
+        win.tabs.tabBar().moveTab(1, win.tabs.count() - 1)
+        win.antigravity_button.click()
+        self.assertIs(win.current_browser(), second)
+        self.assertEqual(win.tabs.count(), 9)
+        win.open_antigravity()
+        win.close_tab(win.tabs.indexOf(second))
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        win.antigravity_button.click()
+        self.assertIs(win.current_browser(), self.web)
+        win.open_antigravity()
+        win.close_tab(win.tabs.indexOf(self.web))
+        win.antigravity_button.click()
+        self.assertIn(win.current_browser(), extra)
+        self.assertEqual(win.tabs.count(), 7)
+        panel.shutdown.assert_not_called()
+
+    def test_return_falls_back_to_new_web_tab_only_when_none_remain(self):
+        win = self.win
+        panel = win.open_antigravity()
+        win.close_tab(win.tabs.indexOf(self.web))
+        self.assertEqual(win.antigravity_button.text(), "새 웹 탭")
+        hidden = win.create_tab(self.url, switch=False)
+        self.assertIs(win.tabs.currentWidget(), panel)
+        self.assertEqual(win.antigravity_button.text(), "웹 탭으로")
+        win.antigravity_button.click()
+        self.assertIs(win.current_browser(), hidden)
+        win.open_antigravity()
+        win.close_tab(win.tabs.indexOf(hidden))
+        win.antigravity_button.click()
+        self.assertIsInstance(win.current_browser(), mb.BrowserView)
+        self.assertEqual(win.tabs.count(), 2)
+        self.assertEqual(win.antigravity_button.text(), "Antigravity")
+        self.assertIs(win.antigravity_tab, panel)
+
+    def test_shortcut_from_address_bar_delivers_typing_to_selected_tab(self):
+        win = self.win
+        panel = win.open_antigravity()
+        for modifier in (Qt.KeyboardModifier.ControlModifier,
+                         Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            win.tabs.setCurrentWidget(self.web)
+            win.focus_url_bar()
+            self.assertIs(win.focusWidget(), win.url_bar)
+            QTest.keyClick(win.url_bar, Qt.Key.Key_Tab, modifier)
+            self.assertIs(win.tabs.currentWidget(), panel)
+            self.assertIs(win.focusWidget(), panel.editor)
+            QTest.keyClicks(win.focusWidget(), "draft")
+            self.assertEqual(win.url_bar.text(), "")
+            win.focus_url_bar()
+            QTest.keyClick(win.url_bar, Qt.Key.Key_Tab, modifier)
+            self.assertIs(win.current_browser(), self.web)
+            self.assertIsNot(win.focusWidget(), win.url_bar)
+        self.assertEqual(panel.editor.toPlainText(), "draftdraft")
+
+    def test_closing_moved_panel_follows_last_web_only_if_active(self):
+        win = self.win
+        second = win.create_tab("about:blank#2")
+        other = win.create_tab("about:blank#3", switch=False)
+        panel = win.open_antigravity()
+        win.tabs.tabBar().moveTab(win.tabs.indexOf(panel), 0)
+        panel.can_close.return_value = False
+        win.close_tab(win.tabs.indexOf(panel))
+        self.assertIs(win.tabs.currentWidget(), panel)
+        panel.can_close.return_value = True
+        win.close_tab(win.tabs.indexOf(panel))
+        self.assertIs(win.current_browser(), second)
+        self.assertEqual(win.tabs.count(), 3)
+        panel = win.open_antigravity()
+        win.tabs.setCurrentWidget(other)
+        win.close_tab(win.tabs.indexOf(panel))
+        self.assertIs(win.current_browser(), other)
+        self.assertEqual(win.tabs.count(), 3)
 
     def test_missing_native_component_keeps_browser_usable(self):
         win = self.win
@@ -186,9 +347,14 @@ class AntigravityBrowserTests(unittest.TestCase):
         win.close_tab(0)
         self.assertIs(win.tabs.currentWidget(), panel)
         QTest.keyClick(panel.editor, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
-        self.assertIsInstance(win.current_browser(), mb.BrowserView)
+        self.assertIs(win.tabs.currentWidget(), panel)
         self.assertIs(win.focusWidget(), win.url_bar)
         self.assertEqual(win.url_bar.text(), "")
+        win.url_bar.setText(self.url)
+        QTest.keyClick(win.url_bar, Qt.Key.Key_Return)
+        self.assertIsInstance(win.current_browser(), mb.BrowserView)
+        self.assertEqual(win.tabs.count(), 2)
+        self.assertEqual(win.current_browser().url().toString(), self.url)
         QTest.keyClick(win.url_bar, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(win.tabs.count(), 1)
         panel.can_close.return_value = False

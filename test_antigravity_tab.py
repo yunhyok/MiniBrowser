@@ -6,8 +6,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PyQt6 import sip
-from PyQt6.QtCore import QCoreApplication, QEvent, QMimeData, Qt, QUrl
-from PyQt6.QtGui import QImage, QInputMethodEvent
+from PyQt6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QMimeData,
+    QPoint,
+    QPointF,
+    QRect,
+    Qt,
+    QUrl,
+)
+from PyQt6.QtGui import QEnterEvent, QImage, QInputMethodEvent, QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
 
@@ -268,6 +277,66 @@ class TabTests(unittest.TestCase):
         self.workspace._choose(self.workspace.list.item(1))
         self.assertEqual(self.wire.sent("session/load")[0]["params"]["sessionId"], "owned")
 
+    def test_current_mode_bubble_tracks_server_mode_and_disappears_on_leave(self):
+        chat = self.open()
+        button, bubble = chat.composer.selectors["mode"], chat.composer.mode_help
+        bubble.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        for key, phrase in (("default", "Default"), ("plan", "Plan")):
+            self.wire.update("first", "current_mode_update", currentModeId=key)
+            pos = button.rect().center()
+            enter = QEnterEvent(QPointF(pos), QPointF(pos), QPointF(button.mapToGlobal(pos)))
+            self.app.sendEvent(button, enter)
+            QTest.qWait(360)
+            self.assertTrue(bubble.isVisible())
+            self.assertIn(phrase, bubble.title.text())
+            self.assertIn(phrase, button.accessibleDescription())
+            self.assertEqual(bubble.focusPolicy(), Qt.FocusPolicy.NoFocus)
+            self.app.sendEvent(button, QEvent(QEvent.Type.Leave))
+            self.assertFalse(bubble.isVisible())
+        self.assertFalse(self.wire.sent("session/set_config_option"))
+
+    def test_menu_hover_explains_each_mode_without_changing_it(self):
+        chat = self.open()
+        button, bubble = chat.composer.selectors["mode"], chat.composer.mode_help
+        menu = button.menu()
+        for obj in (menu, bubble):
+            obj.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        menu.popup(button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+        try:
+            for action, original, phrase in zip(menu.actions(), ("Default", "Plan", "Accept edits"),
+                                                 ("권한 설정", "계획", "승인 없이"), strict=True):
+                pos = menu.actionGeometry(action).center()
+                move = QMouseEvent(QEvent.Type.MouseMove, QPointF(pos), QPointF(menu.mapToGlobal(pos)),
+                                   Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(menu, move)
+                QTest.qWait(370)
+                self.assertTrue(bubble.isVisible())
+                self.assertIn(original, bubble.title.text())
+                self.assertIn(phrase, bubble.text.text())
+                self.assertIn(original, action.toolTip())
+                self.assertEqual(chat.options["mode"][0], "default")
+        finally:
+            menu.hide()
+        self.assertFalse(bubble.isVisible())
+        self.assertFalse(self.wire.sent("session/set_config_option"))
+
+    def test_mode_help_fits_edges_and_cancels_if_menu_is_replaced(self):
+        chat = self.open()
+        bubble = chat.composer.mode_help
+        bubble.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        bubble.setFixedSize(328, 118)
+        for bounds in (QRect(0, 0, 455, 440), QRect(-1280, 0, 1280, 720)):
+            for origin in (bounds.topLeft(), bounds.bottomRight() - QPoint(92, 27)):
+                rectangle = QRect(origin.x(), origin.y(), 90, 26)
+                bubble._place(rectangle, bounds)
+                self.assertTrue(bounds.contains(bubble.geometry()))
+                self.assertFalse(rectangle.intersects(bubble.geometry()))
+        bubble._schedule("default")
+        self.wire.update("first", "config_option_update", configOptions=CONFIG)
+        QTest.qWait(330)
+        self.assertFalse(bubble.isVisible())
+        self.assertFalse(bubble.delay.isActive())
+
     def test_mode_switch_requires_confirmation_and_server_ack(self):
         chat = self.open()
         menu = chat.composer.selectors["mode"].menu()
@@ -297,6 +366,9 @@ class TabTests(unittest.TestCase):
         message.paint_text()
         self.assertFalse(message.body.openLinks())
         self.assertFalse(message.body.openExternalLinks())
+        link = message.body.document().find("web").charFormat()
+        self.assertEqual(link.foreground().color().name(), "#8fc1ff")
+        self.assertEqual(link.anchorHref(), "https://example.org")
         self.assertIsNone(message.body.loadResource(2, QUrl.fromLocalFile(str(self.file))))
         self.assertNotIn("internal", chat.thread.export_text())
         message.body.selectAll()

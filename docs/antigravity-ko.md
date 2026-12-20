@@ -1,4 +1,4 @@
-# 01 / MiniBrowser 0.3.0 - 내 PC의 프로젝트 열기
+# 01 / MiniBrowser 0.3.1 - 내 PC의 프로젝트 열기
 
 1. 이전 MiniBrowser가 실행 중이면 작업을 저장하고 모든 창을 닫을 것. 같은 프로필에서는 먼저 실행한 버전의 창이 열림.
 2. 설치판은 `MiniBrowserSetup.exe` 실행 후 설치 위치 선택. 전체 사용자 설치의 기본 위치는 `Program Files\MiniBrowser`. 포터블판은 ZIP 전체를 새 폴더에 풀고 `MiniBrowser.exe` 실행.
@@ -16,7 +16,13 @@
 
 ![시험 프로젝트를 사용한 파일 수정 승인 화면](antigravity-review.png)
 
-그림 1. 시험용 CLI와 예제 파일로 재현한 요청. 가운데 승인 카드와 오른쪽 변경 비교.
+그림 1. 같은 탭 줄에 열린 작업 노트와 Antigravity. 시험용 CLI와 예제 파일로 재현한 승인 요청.
+
+**웹으로 돌아가려면 상단에서 원하는 탭을 클릭할 것.** 오른쪽 **웹 탭으로** 버튼이나 `Ctrl+Shift+A`로 직전에 보던 페이지에 바로 복귀 가능. 웹 탭을 모두 닫은 경우에만 **새 웹 탭** 표시.
+
+- 웹 탭을 보는 동안에도 대화, 미전송 초안, 실행 중인 작업 유지. 승인 요청은 Antigravity 탭 제목에 표시.
+- Antigravity에서 주소창에 검색어나 주소를 입력한 뒤 `Enter`를 누르면 새 웹 탭에서 열림.
+- 좁은 창에서는 **Antigravity**와 **웹 탭으로** 버튼을 각각 별과 지구본 아이콘으로 표시. 다운로드 목록은 `Ctrl+J`로 확인 가능.
 
 | 위치 | 기능 |
 |:---:|:---:|
@@ -37,11 +43,32 @@
 
 그림 2. 너비 455픽셀 예시. 승인 대기 중 입력란을 접고 중지 버튼 표시.
 
-## 03 / 단축키 - 자주 쓰는 동작
+## 03 / 작업 모드 - 원래 이름과 승인 범위
+
+입력란 아래의 현재 모드 버튼이나 펼친 메뉴 항목에 마우스를 올릴 것. 선택한 모드를 유지한 채 원래 이름과 설명 확인 가능.
+
+![기본 모드에서 편집 허용 항목을 가리킨 화면](antigravity-modes.png)
+
+그림 3. 체크 표시는 현재 설정, 파란 배경은 마우스로 가리킨 항목.
+
+| MiniBrowser | Antigravity CLI | 동작 |
+|:---:|:---:|:---:|
+| 기본 | Default | 파일 변경·명령 실행 전 권한 규칙에 따라 승인 요청. 앱의 Request Review와 비슷함. |
+| 편집 허용 | Accept edits | 작업 폴더 안에서 파일 생성·수정 자동 허용. 명령 실행은 별도 규칙 적용. |
+| 계획 | Plan | 코드 확인 후 수정 전에 작업 계획 제시. 앱의 Planning과 비슷함. |
+
+**기본 모드에서도 이미 허용된 작업은 바로 실행될 수 있음.** CLI 1.6.1로 시험한 환경에서는 파일 생성과 수정 모두 별도 승인 창 없이 완료됨.
+
+데스크톱 앱의 **Fast**는 계획 단계 생략, **편집 허용**은 파일 변경 승인에 관한 설정. 표시되는 항목은 계정과 CLI 버전에 따라 달라짐.
+
+[Google CLI 실행 모드](https://antigravity.google/docs/cli/modes/) · [앱과 CLI의 권한 비교](https://antigravity.google/docs/learn/permissions-and-unattended-runs/) · [앱의 Planning과 Fast](https://antigravity.google/docs/artifact-review/)
+
+## 04 / 단축키 - 자주 쓰는 동작
 
 | 단축키 | 기능 |
 |:---:|:---:|
-| `Ctrl+Shift+A` | Antigravity 탭 열기·복귀 |
+| `Ctrl+Shift+A` | Antigravity 열기 / 직전 웹 탭으로 돌아가기 |
+| `Ctrl+L` / `Ctrl+T` | 주소창으로 이동 / 새 웹 탭 열기 |
 | `Ctrl+O` / `Ctrl+N` | 프로젝트 열기 / 새 대화 |
 | `Ctrl+B` / `Ctrl+Alt+B` | 대화 목록 / 파일·변경·계획 |
 | `Ctrl+Shift+F` | 현재 프로젝트 대화 제목 검색 |
@@ -50,15 +77,14 @@
 | `Ctrl+S` | 직접 편집 중인 텍스트 파일 저장 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 다음 탭 / 이전 탭 |
 
-## 04 / CLI 연결 - 로그인과 이전 대화
+## 05 / CLI 연결 - 로그인과 이전 대화
 
 - **필수 구성**  [Antigravity CLI](https://antigravity.google/docs/cli/acp/) 별도 설치. Windows 기본 탐색 경로는 `%LOCALAPPDATA%\agy\bin\agy.exe`와 `%ProgramFiles%\agy\bin\agy.exe`. MiniBrowser의 일반 웹 탭은 CLI 없이도 사용 가능.
 - **로그인**  미인증 상태라면 PowerShell에서 `agy login`으로 로그인한 뒤 상단 `…` → **프로젝트 다시 연결**. 기존 CLI 로그인 재사용. 사용 환경에서 CLI 실행과 서비스 통신이 허용되어야 함.
 - **기존 CLI 대화**  왼쪽의 **CLI 기록 보기** 선택. 과거 대화의 원래 폴더 정보가 없을 수 있으므로 제목과 현재 작업 경로를 확인한 뒤 열 것.
 - **데스크톱 앱 대화**  자동 동기화 미지원. 대화형 `agy`에서 `/resume` → `Tab`으로 **Other** 이동 → 가져올 수 있는 대화 선택·확인. 이후 MiniBrowser에서 CLI 기록 새로 고침. [Google의 대화 가져오기 안내](https://antigravity.google/docs/cli/commands/resume/#importing-from-the-antigravity-app)
-- **작업 모드**  변경 전 확인이 필요하면 기본 모드와 기존 CLI 허용 규칙을 함께 확인할 것. 편집 허용 모드에서는 일부 변경이 바로 적용됨. [공식 ACP 연결·권한 안내](https://antigravity.google/docs/ide/extensions/acp/#permissions)
 
-## 05 / 지원 범위 - 파일과 데이터 보관
+## 06 / 지원 범위 - 파일과 데이터 보관
 
 - 프로젝트별 `agy acp` 표준 입출력 연결. 웹 탭의 주소·스크립트로 CLI를 호출하는 기능 없음. 웹 중계 서버나 별도 수신 포트 미사용.
 - 일반 로컬 폴더 지원. 네트워크 경로, 링크·정션, 오프라인 파일은 내장 파일 패널에서 제외. 이 검사는 CLI 전체의 파일 접근을 제한하는 샌드박스가 아님.

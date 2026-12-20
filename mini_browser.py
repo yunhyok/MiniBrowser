@@ -5,11 +5,26 @@ import sys
 import tempfile
 import urllib.parse
 
-from PyQt6.QtCore import QLocale, QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QDir, QLocale, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import (
-    QAction, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence,
-    QPainter, QPainterPath, QPixmap,
+    QAction,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QFontDatabase,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPixmap,
 )
+from PyQt6.QtWebEngineCore import (
+    QWebEngineDownloadRequest,
+    QWebEnginePage,
+    QWebEngineProfile,
+    QWebEngineSettings,
+)
+from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -30,16 +45,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PyQt6.QtWebEngineCore import (
-    QWebEngineDownloadRequest,
-    QWebEnginePage,
-    QWebEngineProfile,
-    QWebEngineSettings,
-)
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 from browser_instance import BrowserInstance, valid_launch_url
-
 
 PRIMARY_DOWNLOAD_DIR = r"D:\Downloads"
 FALLBACK_DOWNLOAD_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -63,7 +70,7 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -203,10 +210,10 @@ QTabBar {
 }
 
 QTabBar::tab {
-    background-color: #eceef1;
+    background-color: #e6e9ef;
     color: #1a1d21;
-    padding: 6px 16px;
-    margin-right: 2px;
+    padding: 8px 15px;
+    margin-right: 3px;
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;
     min-width: 80px;
@@ -214,13 +221,25 @@ QTabBar::tab {
 }
 
 QTabBar::tab:hover {
-    background-color: #f2f4f7;
+    background-color: #dbe5f4;
 }
 
 QTabBar::tab:selected {
     background-color: #ffffff;
-    border-top: 2px solid #4d88ff;
-    padding-top: 4px;
+    color: #184982;
+    border-top: 2px solid #386cb0;
+    padding-top: 6px;
+}
+
+QTabBar#BrowserTabBar::close-button {
+    image: url(mbicons:tab-close.svg);
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+}
+
+QTabBar#BrowserTabBar::close-button:hover {
+    background-color: #cdd8e8;
 }
 
 QStatusBar {
@@ -282,49 +301,6 @@ QMenu::separator {
     height: 1px;
     background: #e0e2e6;
     margin: 4px 8px;
-}
-"""
-
-# Keep the web chrome light. Scope these colors to the browser frame so native
-# controls (including the agent's own tabs, menus and editors) style themselves.
-AGENT_FRAME = """
-QMainWindow#MiniBrowser, QTabWidget#BrowserTabs::pane, QTabBar#BrowserTabBar {
-    background-color: #202226;
-}
-QMenuBar#BrowserMenu, QToolBar#BookmarksToolBar, QStatusBar#BrowserStatus {
-    background-color: #202226;
-    color: #c6ccd6;
-    border-color: #383d45;
-}
-QMenuBar#BrowserMenu::item:selected, QToolBar#BookmarksToolBar QToolButton:hover,
-QToolButton#NewTabButton:hover {
-    background-color: #363a42;
-}
-QMenuBar#BrowserMenu QMenu, QMainWindow#MiniBrowser > QMenu {
-    background-color: #292d34;
-    color: #eceef1;
-    border-color: #4c525d;
-}
-QMenuBar#BrowserMenu QMenu::item:selected, QMainWindow#MiniBrowser > QMenu::item:selected {
-    background-color: #34577f;
-}
-QMenuBar#BrowserMenu QMenu::item:disabled, QMainWindow#MiniBrowser > QMenu::item:disabled {
-    color: #9ba4b1;
-}
-QMenuBar#BrowserMenu QMenu::separator, QMainWindow#MiniBrowser > QMenu::separator {
-    background-color: #444952;
-}
-QTabBar#BrowserTabBar::tab, QToolBar#BookmarksToolBar QToolButton {
-    color: #c6ccd6;
-    background-color: #272a30;
-}
-QTabBar#BrowserTabBar::tab:hover {
-    background-color: #343840;
-}
-QTabBar#BrowserTabBar::tab:selected {
-    color: #eceef1;
-    background-color: #2b2e34;
-    border-top: 2px solid #8fc1ff;
 }
 """
 
@@ -690,7 +666,10 @@ class MiniBrowser(QMainWindow):
     def __init__(self, initial_url=None):
         super().__init__()
         self.setObjectName("MiniBrowser")
+        QDir.setSearchPaths("mbicons", [resource_path("assets")])
         self.antigravity_tab = None
+        self._recent_web_tabs = []
+        self._active_tab = None
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(QIcon(resource_path(*APP_ICON_RELATIVE_PATH)))
         self.resize(1280, 840)
@@ -740,6 +719,7 @@ class MiniBrowser(QMainWindow):
         self.tabs.setTabBar(TabBar(self.close_tab, self.tabs))
         self.tabs.tabBar().setObjectName("BrowserTabBar")
         self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setDrawBase(False)
         self.tabs.setTabsClosable(True)
         self.tabs.setMovable(True)
         self.tabs.setUsesScrollButtons(True)
@@ -752,6 +732,10 @@ class MiniBrowser(QMainWindow):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setFixedHeight(3)
+        # Loading or switching tabs must not move the tab strip under the pointer.
+        progress_size = self.progress_bar.sizePolicy()
+        progress_size.setRetainSizeWhenHidden(True)
+        self.progress_bar.setSizePolicy(progress_size)
         self.progress_bar.hide()
 
         central_widget = QWidget()
@@ -838,15 +822,12 @@ class MiniBrowser(QMainWindow):
         self.new_tab_action.setToolTip("New tab (Ctrl+T)")
         self.new_tab_action.triggered.connect(lambda: self.create_tab(self.home_page))
 
-        self.antigravity_action = QAction(antigravity_icon(), "Antigravity", self)
+        self.agent_icon = antigravity_icon()
+        self.web_icon = toolbar_icon("\ue774", QStyle.StandardPixmap.SP_ArrowBack, "#1d4d89")
+        self.antigravity_action = QAction(self.agent_icon, "Antigravity", self)
         self.antigravity_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
         self.antigravity_action.setToolTip("Open Antigravity (Ctrl+Shift+A)")
-        self.antigravity_action.triggered.connect(self.open_antigravity)
-        self.frame_icons = (
-            (self.antigravity_action, self.antigravity_action.icon(), antigravity_icon("#8fc1ff")),
-            (self.new_tab_action, self.new_tab_action.icon(), toolbar_icon("\ue710", QStyle.StandardPixmap.SP_FileIcon, "#eceef1")),
-            (self.home_action, self.home_action.icon(), toolbar_icon("\ue80f", QStyle.StandardPixmap.SP_DirHomeIcon, "#eceef1")),
-        )
+        self.antigravity_action.triggered.connect(self.switch_agent_web)
 
         self.close_tab_action = QAction("Close Tab", self)
         self.close_tab_action.setShortcut(QKeySequence("Ctrl+W"))
@@ -916,7 +897,7 @@ class MiniBrowser(QMainWindow):
         self.downloads_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.downloads_button.setMenu(self.download_menu)
         self.downloads_button.setMinimumSize(36, 36)
-        navbar.addWidget(self.downloads_button)
+        self.downloads_widget = navbar.addWidget(self.downloads_button)
         self.downloads_action = QAction("Downloads", self)
         self.downloads_action.setShortcut(QKeySequence("Ctrl+J"))
         self.downloads_action.triggered.connect(self.show_downloads)
@@ -929,6 +910,9 @@ class MiniBrowser(QMainWindow):
         self.antigravity_button.setAccessibleName("Open Antigravity")
         self.antigravity_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.antigravity_button.setMinimumHeight(36)
+        self.antigravity_button.ensurePolished()
+        self._switch_width = self.antigravity_button.sizeHint().width()
+        self.antigravity_button.setFixedWidth(self._switch_width)
 
         corner = NewTabCorner(self.tabs)
         corner_layout = QHBoxLayout(corner)
@@ -945,11 +929,7 @@ class MiniBrowser(QMainWindow):
         self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
 
         for action in (self.back_action, self.forward_action, self.reload_action, self.home_action, self.bookmark_action):
-            # Shrink navigation first so the Antigravity label fits in compact windows.
-            button = navbar.widgetForAction(action)
-            button.setFixedHeight(36)
-            button.setMinimumWidth(32)
-            button.setMaximumWidth(36)
+            navbar.widgetForAction(action).setFixedSize(34, 36)
 
         self.navbar = navbar
 
@@ -960,6 +940,22 @@ class MiniBrowser(QMainWindow):
         self.bookmarks_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         self.bookmarks_bar.hide()
         self.addToolBar(self.bookmarks_bar)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "_switch_width"):
+            return
+        # Leave room for the five navigation controls, downloads and the URL field.
+        # Both directions use the same width, even when the label changes.
+        width = event.size().width()
+        compact = width < self._switch_width + 338
+        self.downloads_widget.setVisible(width >= 355)  # Ctrl+J and View > Downloads stay available.
+        style = Qt.ToolButtonStyle.ToolButtonIconOnly if compact else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        if self.antigravity_button.toolButtonStyle() != style:
+            self.antigravity_button.setToolButtonStyle(style)
+            self.antigravity_button.setFixedWidth(38 if compact else self._switch_width)
+            self.downloads_button.setToolButtonStyle(style)
+            self.url_bar.setMinimumWidth(64 if compact else 84)
 
     def create_menus(self):
         file_menu = self.menuBar().addMenu("File")
@@ -1012,6 +1008,42 @@ class MiniBrowser(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def previous_web_tab(self):
+        # Keep references to pages, not tab indices. Tabs may have been dragged,
+        # closed, or opened in the background without ever receiving focus.
+        if self._recent_web_tabs:
+            return self._recent_web_tabs[-1]
+        for index in range(self.tabs.count()):
+            page = self.tabs.widget(index)
+            if isinstance(page, BrowserView):
+                return page
+        return None
+
+    def switch_agent_web(self):
+        if self.current_browser() is not None:
+            self.open_antigravity()
+            return
+        page = self.previous_web_tab()
+        if page is None:
+            page = self.create_tab(self.home_page)
+        else:
+            self.tabs.setCurrentWidget(page)
+        page.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def update_tab_switch(self):
+        action = self.antigravity_action
+        if self.current_browser() is not None:
+            action.setIcon(self.agent_icon)
+            action.setText("Antigravity")
+            tip = "Open Antigravity"
+        else:
+            existing = self.previous_web_tab() is not None
+            action.setIcon(self.web_icon)
+            action.setText("웹 탭으로" if existing else "새 웹 탭")
+            tip = "마지막으로 보던 웹 탭으로 돌아가기" if existing else "새 웹 탭 열기"
+        self.antigravity_button.setAccessibleName(tip)
+        action.setToolTip(f"{tip} (Ctrl+Shift+A)")
+
     def open_antigravity(self):
         # Only this explicit user action opens the native client. Web pages,
         # bookmarks and the external launch protocol always create BrowserViews.
@@ -1024,7 +1056,7 @@ class MiniBrowser(QMainWindow):
                 QMessageBox.warning(self, "Antigravity", f"Antigravity 탭을 열 수 없습니다.\n{error}")
                 return None
             self.antigravity_tab = panel
-            index = self.tabs.addTab(panel, self.antigravity_action.icon(), "Antigravity")
+            index = self.tabs.insertTab(self.tabs.currentIndex() + 1, panel, self.agent_icon, "Antigravity")
             self.tabs.setTabToolTip(index, "Antigravity")
             panel.titleChanged.connect(self.agent_title_changed)
         self.tabs.setCurrentWidget(self.antigravity_tab)
@@ -1060,6 +1092,8 @@ class MiniBrowser(QMainWindow):
         index = self.tabs.addTab(browser, "New Tab")
         if switch:
             self.tabs.setCurrentIndex(index)
+        elif self.tabs.currentWidget() is self.antigravity_tab:
+            self.update_tab_switch()
 
         browser.urlChanged.connect(lambda changed_url, view=browser: self.tab_url_changed(view, changed_url))
         browser.titleChanged.connect(lambda title, view=browser: self.tab_title_changed(view, title))
@@ -1081,19 +1115,22 @@ class MiniBrowser(QMainWindow):
             browser.triggerPageAction(action)
 
     def current_tab_changed(self, index):
-        native = index >= 0 and self.tabs.widget(index) is self.antigravity_tab
-        if native != self.navbar.isHidden():
-            self.navbar.setVisible(not native)
-            self.setStyleSheet(AGENT_FRAME if native else "")
-            self.tabs.tabBar().setDrawBase(not native)
-            for action, light_icon, dark_icon in self.frame_icons:
-                action.setIcon(dark_icon if native else light_icon)
-            if self.antigravity_tab is not None:
-                self.tabs.setTabIcon(self.tabs.indexOf(self.antigravity_tab), self.antigravity_action.icon())
-            self.status_bar.clearMessage()
-
+        widget = self.tabs.widget(index)
+        # Reordering tabs or closing a preceding tab can change only the index.
+        if widget is self._active_tab:
+            return
+        self._active_tab = widget
+        native = widget is not None and widget is self.antigravity_tab
+        self.status_bar.clearMessage()
+        # A shortcut from the URL field must never leave a prompt in web search.
+        if widget is not None and (native or self.focusWidget() is self.url_bar):
+            widget.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.url_bar.setPlaceholderText("새 웹 탭에서 검색 또는 주소 열기" if native else "Search or enter address")
         browser = self.current_browser()
         if browser is not None:
+            if browser in self._recent_web_tabs:
+                self._recent_web_tabs.remove(browser)
+            self._recent_web_tabs.append(browser)
             self.update_url(browser.url())
             self.update_window_title(browser.title())
             if browser.property("is_loading"):
@@ -1105,6 +1142,7 @@ class MiniBrowser(QMainWindow):
             self.url_bar.clear()
             self.update_window_title(self.tabs.tabToolTip(index) if native else "")
             self.progress_bar.hide()
+        self.update_tab_switch()
         self.update_navigation_actions()
 
     def update_navigation_actions(self):
@@ -1178,8 +1216,8 @@ class MiniBrowser(QMainWindow):
         widget = self.tabs.widget(index)
         if widget is self.antigravity_tab:
             if widget.can_close():
-                if self.tabs.count() == 1:
-                    self.create_tab(self.home_page)
+                if widget is self.tabs.currentWidget():
+                    self.switch_agent_web()
                 self.shutdown_antigravity()
             return
 
@@ -1187,7 +1225,11 @@ class MiniBrowser(QMainWindow):
             widget.setUrl(QUrl(self.home_page))
             return
 
+        if widget in self._recent_web_tabs:
+            self._recent_web_tabs.remove(widget)
         self.tabs.removeTab(index)
+        if self.tabs.currentWidget() is self.antigravity_tab:
+            self.update_tab_switch()
         if widget is not None:
             if widget.page() is not None:
                 widget.page().deleteLater()
@@ -1220,8 +1262,6 @@ class MiniBrowser(QMainWindow):
         self.open_web_url(self.home_page)
 
     def focus_url_bar(self):
-        if self.current_browser() is None:
-            self.create_tab(load_default=False)
         self.url_bar.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.url_bar.selectAll()
 

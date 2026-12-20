@@ -5,7 +5,7 @@ a = Analysis(
     ['mini_browser.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets\\minibrowser.ico', 'assets')],
+    datas=[('assets\\minibrowser.ico', 'assets'), ('assets\\tab-close.svg', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

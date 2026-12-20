@@ -429,7 +429,11 @@ class AntigravityTab(QWidget):
             ("대화 기록과 변경", ("MiniBrowser에서 연 대화는 폴더별로 표시합니다. 그 외 대화는 CLI 기록에서 선택하세요. "
              "데스크톱 앱 기록은 CLI의 /resume → Other에서 가져올 수 있는지 확인하세요. "
              "변경 비교와 작업 계획은 CLI가 전달한 항목만 표시합니다.")),
-            ("단축키", ("Ctrl+O    프로젝트 열기\nCtrl+N    새 대화\nCtrl+B    대화 목록\nCtrl+Alt+B    파일 · 변경 · 계획\n"
+            ("웹 탭 전환", ("위쪽에서 원하는 탭을 클릭하세요. ‘웹 탭으로’를 누르면 직전에 보던 페이지로 돌아갑니다. "
+                       "대화와 작업은 계속 유지됩니다. 여기서 주소를 입력하면 새 웹 탭에서 열립니다.")),
+            ("작업 모드", ("입력란 아래의 현재 모드나 펼친 메뉴 항목에 마우스를 올리면 원래 이름과 승인 범위가 표시됩니다.")),
+            ("단축키", ("Ctrl+Shift+A    Antigravity와 직전 웹 탭 전환\nCtrl+Tab    다음 탭\n"
+                     "Ctrl+O    프로젝트 열기\nCtrl+N    새 대화\nCtrl+B    대화 목록\nCtrl+Alt+B    파일 · 변경 · 계획\n"
              "Ctrl+Shift+F    대화 검색\nCtrl+Shift+S    대화 저장\nEnter    전송 또는 지시 추가\nShift+Enter    줄바꿈")),
         ]
         for heading, desc in sections:

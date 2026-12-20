@@ -3,6 +3,7 @@
 import difflib
 import html
 import os
+import re
 import stat
 from collections import OrderedDict
 from pathlib import Path
@@ -493,6 +494,10 @@ class ReviewPanel(QWidget):
         if any(value is not None and not isinstance(value, str) for value in (old, new)):
             return
         path = " ".join(str(path or "이름 없는 파일")[:4096].splitlines())
+        # agy uses URL-style drive paths (/C:/...) for Windows diffs. Only
+        # unwrap that prefix. read_text still enforces all local root checks.
+        if os.name == "nt" and re.match(r"^/[a-zA-Z]:/", path):
+            path = path[1:]
         key = (str(tool_id)[:256], path)
         size = len(old or "") + len(new or "")
         if size > _DIFF_LIMIT:

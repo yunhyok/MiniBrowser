@@ -2,7 +2,13 @@
 import json
 
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QTextBlockFormat, QTextCursor, QTextDocument
+from PyQt6.QtGui import (
+    QColor,
+    QTextBlockFormat,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+)
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
@@ -80,6 +86,8 @@ class RichText(QTextBrowser):
         if markdown:
             flags = QTextDocument.MarkdownFeature
             self.document().setMarkdown(text, flags.MarkdownDialectGitHub | flags.MarkdownNoHTML)
+            # Qt gives Markdown file references the light browser's dark link color.
+            references = []
             block = self.document().begin()
             while block.isValid():
                 if block.blockFormat().hasProperty(QTextBlockFormat.Property.BlockCodeLanguage) or block.blockFormat().nonBreakableLines():
@@ -89,7 +97,23 @@ class RichText(QTextBrowser):
                     fmt.setBackground(QColor("#15181d"))
                     fmt.setLeftMargin(8)
                     cursor.setBlockFormat(fmt)
+                spans = block.begin()
+                while not spans.atEnd():
+                    span = spans.fragment()
+                    if span.charFormat().isAnchor():
+                        references.append((span.position(), span.length()))
+                    spans += 1
                 block = block.next()
+            if references:
+                link = QTextCharFormat()
+                link.setForeground(QColor("#8fc1ff"))
+                cursor = QTextCursor(self.document())
+                cursor.beginEditBlock()
+                for start, length in references:
+                    cursor.setPosition(start)
+                    cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+                    cursor.mergeCharFormat(link)
+                cursor.endEditBlock()
         else:
             self.setPlainText(text)
 

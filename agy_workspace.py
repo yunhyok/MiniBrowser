@@ -331,7 +331,9 @@ class Workspace(QWidget):
         if self.width() < 690:
             self.left_pref = False
         self._arrange()
-        if chat.isVisible():
+        # Connection and reconnect callbacks can complete while the user types a URL.
+        focus = self.window().focusWidget()
+        if chat.isVisible() and (not isinstance(focus, QLineEdit) or self.isAncestorOf(focus)):
             chat.setFocus()
         self._refresh_view()
 

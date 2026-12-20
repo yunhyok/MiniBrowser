@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 
 from agy_client import label_text, object_list
 from agy_files import decode_text, read_checked
+from agy_mode_help import MODE_HELP, ModeBubble, mode_description
 from agy_widgets import box, confirm, row, tool
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -30,7 +31,7 @@ MAX_TEXT = 512 * 1024
 MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
          ".gif": "image/gif", ".pdf": "application/pdf", ".mp3": "audio/mpeg", ".wav": "audio/wav",
          ".mp4": "video/mp4", ".webm": "video/webm"}
-MODES = {"plan": "계획", "default": "기본", "accept-edits": "편집 허용", "auto": "자동"}
+MODES = {key: value[0] for key, value in MODE_HELP.items()}
 LEVELS = {"low": "낮음", "medium": "보통", "high": "높음", "xhigh": "매우 높음", "max": "최대", "none": "없음"}
 CAPTIONS = {"model": "모델", "thought_level": "사고 수준", "mode": "작업 모드"}
 
@@ -202,6 +203,7 @@ class Composer(QFrame):
             w.hide()
             controls.addWidget(w, 3 if key == "model" else 2)
             self.selectors[key] = w
+        self.mode_help = ModeBubble(self.selectors["mode"])
         controls.addStretch()
         self.stop = tool("stop", "응답 중지", lambda: self.cancel.emit(), role="Stop")
         self.stop.setFixedSize(32, 32)
@@ -303,6 +305,9 @@ class Composer(QFrame):
             for name, value in values:
                 caption = (MODES if key == "mode" else LEVELS if key == "thought_level" else {}).get(value, name)
                 action = menu.addAction(caption.replace("&", "&&"))
+                if key == "mode" and value in MODE_HELP:
+                    action.setData(value)
+                    action.setToolTip(mode_description(value))
                 action.setCheckable(True)
                 action.setChecked(current == value)
                 if current == value:
@@ -312,6 +317,11 @@ class Composer(QFrame):
             w.setMaximumWidth(max(62, w.fontMetrics().horizontalAdvance(display) + 43))
             w.setToolTip(f"{CAPTIONS[key]} · {escape(display)}")
             w.setAccessibleName(f"{CAPTIONS[key]} {display}")
+            if key == "mode":
+                self.mode_help.bind(menu, current)
+                w.setAccessibleDescription(mode_description(current) if current in MODE_HELP else "")
+                if current in MODE_HELP:
+                    w.setToolTip(mode_description(current))
         self.sync()
 
     def pick_option(self, key, value):

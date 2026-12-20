@@ -118,7 +118,7 @@ class AcpClient(QObject):
     def _init(self):
         self.request("initialize", {
             "protocolVersion": 1, "clientCapabilities": {},
-            "clientInfo": {"name": "MiniBrowser", "version": "0.3.0"},
+            "clientInfo": {"name": "MiniBrowser", "version": "0.3.1"},
         }, self._initialized, self._fail)
 
     def _initialized(self, data):
