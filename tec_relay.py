@@ -15,8 +15,9 @@ _FLAGS = "QTWEBENGINE_CHROMIUM_FLAGS"
 _PAC = re.compile(
     rb"--disable-quic --proxy-pac-url=data:application/x-ns-proxy-autoconfig,"
     rb"function%20FindProxyForURL\(url,h\)\{if\("
+    rb"\(url\.indexOf\('https:'\)==0\|\|url\.indexOf\('wss:'\)==0\)&&url\.split\('/'\)\[2\]==h&&\("
     rb"(?:(?:h=='[a-z0-9.-]+'|dnsDomainIs\(h,'\.[a-z0-9.-]+'\))\|\|)+"
-    rb"false\)return%20'PROXY%20127\.0\.0\.1:([1-9][0-9]{0,4})';return%20'DIRECT';\}\r?\n"
+    rb"false\)\)return%20'PROXY%20127\.0\.0\.1:([1-9][0-9]{0,4});%20DIRECT';return%20'DIRECT';\}\r?\n"
 )
 
 
@@ -32,6 +33,13 @@ def _relay_path():
         folder, kind = winreg.QueryValueEx(key, "InstallLocation")
         if kind != winreg.REG_SZ or not re.match(r"^[a-zA-Z]:[\\/]", folder):
             return None
+    policy = r"Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, policy) as key:
+            if winreg.QueryValueEx(key, "ProxySettingsPerUser")[0] == 0:
+                return None
+    except FileNotFoundError:
+        pass
     settings = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, settings) as key:
         for name in ("ProxyEnable", "AutoConfigURL"):

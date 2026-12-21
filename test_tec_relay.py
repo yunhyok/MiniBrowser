@@ -14,8 +14,10 @@ import tec_relay as relay
 
 PAC = (
     b"--disable-quic --proxy-pac-url=data:application/x-ns-proxy-autoconfig,"
-    b"function%20FindProxyForURL(url,h){if(h=='claude.ai'||dnsDomainIs(h,'.claude.ai')||"
-    b"false)return%20'PROXY%20127.0.0.1:12345';return%20'DIRECT';}\n"
+    b"function%20FindProxyForURL(url,h){if("
+    b"(url.indexOf('https:')==0||url.indexOf('wss:')==0)&&url.split('/')[2]==h&&("
+    b"h=='claude.ai'||dnsDomainIs(h,'.claude.ai')||"
+    b"false))return%20'PROXY%20127.0.0.1:12345;%20DIRECT';return%20'DIRECT';}\n"
 )
 
 
@@ -96,7 +98,8 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(relay._relay_path(), path)
             opened.assert_any_call(winreg.HKEY_LOCAL_MACHINE, relay._INSTALL_KEY, 0,
                                    winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
-            for name, value in (("ProxyEnable", (1, winreg.REG_DWORD)),
+            for name, value in (("ProxySettingsPerUser", (0, winreg.REG_DWORD)),
+                                ("ProxyEnable", (1, winreg.REG_DWORD)),
                                 ("AutoConfigURL", ("https://example.invalid", winreg.REG_SZ)),
                                 ("TECMiniBrowserRelay", (0, winreg.REG_DWORD)),
                                 ("InstallLocation", (r"\\server\share", winreg.REG_SZ))):
