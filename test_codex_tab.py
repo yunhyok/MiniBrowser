@@ -89,7 +89,9 @@ class CodexTabTests(unittest.TestCase):
         self.assertEqual(self.tab.state_path.name, "codex-projects.json")
         self.assertFalse(self.tab.state_path.with_name("antigravity-projects.json").exists())
         self.assertIn("Codex", chat.composer.edit.accessibleName())
-        self.assertIn("ChatGPT", self.project.connection.text())
+        connection = self.project.connection
+        self.assertIn("Codex", connection.text())
+        self.assertIn("ChatGPT", connection.toolTip() or connection.text())
         self.assertEqual(chat.options["mode"][0], "codex-read")
         self.assertEqual(chat.options["thought_level"][0], "high")
         mode = chat.composer.selectors["mode"]

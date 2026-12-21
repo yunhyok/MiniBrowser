@@ -121,7 +121,7 @@ class CodexClient(RpcClient):
         self.caps = {"promptCapabilities": {"image": True, "embeddedContext": True}}
 
     def _init(self):
-        self.request("initialize", {"clientInfo": {"name": "minibrowser", "title": "MiniBrowser", "version": "0.4.0"}},
+        self.request("initialize", {"clientInfo": {"name": "minibrowser", "title": "MiniBrowser", "version": "0.4.1"}},
                      self._initialized, self._fail)
 
     def _initialized(self, result):

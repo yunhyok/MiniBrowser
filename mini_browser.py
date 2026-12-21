@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
 )
 
 from browser_instance import BrowserInstance, valid_launch_url
+from tec_relay import start_relay
 
 PRIMARY_DOWNLOAD_DIR = r"D:\Downloads"
 FALLBACK_DOWNLOAD_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -72,7 +73,7 @@ DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 CHATGPT_URL = "https://chatgpt.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -1836,6 +1837,7 @@ def main(argv=None):
     app.setStyleSheet(APP_STYLESHEET)
 
     instance = None
+    relay = None
     try:
         initial_url = get_initial_url(argv)
         instance = BrowserInstance(APP_DATA_DIR, app)
@@ -1844,6 +1846,7 @@ def main(argv=None):
         instance.url_received.connect(queue_url)
         if not instance.start_or_forward(initial_url):
             return 0
+        relay = start_relay(app)
         window = MiniBrowser(initial_url)
         instance.url_received.disconnect(queue_url)
         instance.url_received.connect(window.open_requested_url)
@@ -1855,6 +1858,8 @@ def main(argv=None):
         QMessageBox.warning(None, APP_NAME, str(error))
         return 1
     finally:
+        if relay is not None:
+            relay.close()
         if instance is not None:
             instance.close()
 

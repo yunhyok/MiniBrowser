@@ -1,4 +1,4 @@
-# MiniBrowser 0.4.0
+# MiniBrowser 0.4.1
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
@@ -36,11 +36,19 @@ The CLI uses its own permissions, project hooks and signed-in account. Requests 
 
 ![Native tab with an example change and a one-time permission request](docs/antigravity-review.png)
 
+## Using AI services while external access is blocked
+
+On Windows, install both MiniBrowser and [Toggle External Connection 0.4.1 or later](https://github.com/yunhyok/toggle-external-connection/releases/latest). Close old windows after saving your work, then open MiniBrowser normally. No change to your default browser is required.
+
+- In Toggle External Connection, save the **ChatGPT Web**, **Claude Web** or **Gemini Web** selections before enabling the block. Reload any disconnected tab. To change the selection, turn blocking off, save the changes and turn it back on. The same window picks up the new selection.
+- **Antigravity** and **Codex** tabs use the separate CLI selections. Ordinary websites remain subject to the network block. GitHub Web uses its own window from the tray.
+- The installed browser starts a local helper for AI destinations only. It reuses the normal profile and does not change system proxy settings. Automatic setup is skipped for explicit proxy settings, portable copies and unsupported installations. The tray shortcuts remain available for registered browsers.
+
 ## Install and run
 
 Run **MiniBrowserSetup.exe** and follow the Korean or English wizard. Choose all users or just your Windows account, then select the destination folder. To use the portable package, follow these steps.
 
-1. Extract **MiniBrowser-0.4.0-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.4.1-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe` with `_internal` beside it.
 
 Ordinary tabs use Qt WebEngine. Only one MiniBrowser process can own a profile at a time. Close older versions before starting the portable build.
@@ -112,7 +120,7 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build creates `dist\MiniBrowser-0.4.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
+The same build creates `dist\MiniBrowser-0.4.1-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
 
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 

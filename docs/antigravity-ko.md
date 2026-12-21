@@ -1,10 +1,12 @@
-# 01 / MiniBrowser 0.4.0 - 내 PC의 프로젝트 열기
+# 01 / MiniBrowser 0.4.1 - 내 PC의 프로젝트 열기
 
 1. 이전 MiniBrowser가 실행 중이면 작업을 저장하고 모든 창을 닫을 것. 같은 프로필에서는 먼저 실행한 버전의 창이 열림.
 2. 설치판은 `MiniBrowserSetup.exe` 실행 후 설치 위치 선택. 전체 사용자 설치의 기본 위치는 `Program Files\MiniBrowser`. 포터블판은 ZIP 전체를 새 폴더에 풀고 `MiniBrowser.exe` 실행.
 3. 도구 모음 **Antigravity** 또는 `Ctrl+Shift+A` 선택.
 4. **프로젝트 폴더 열기** → 작업할 로컬 폴더 선택 → 경로와 권한 안내 확인.
 5. 입력란에서 모델·사고 수준·작업 모드 선택 후 요청 전송. 선택지는 계정과 CLI 버전에 따라 달라짐.
+
+[외부 연결 제어 0.4.1](https://github.com/yunhyok/toggle-external-connection/releases/tag/v0.4.1) 사용 시 **Antigravity** 체크 후 저장. **Gemini 웹**은 웹사이트에 적용되는 별도 항목. [일반 창의 AI 웹 설정](codex-ko.md#ai-web) 참고.
 
 **먼저 사용이 허용된 프로젝트인지 확인할 것.** 파일과 요청 내용은 AI 서비스로 전송될 수 있음. 같은 폴더에 열린 여러 대화는 실제 파일을 공유함.
 
