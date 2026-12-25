@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QApplication
 
 from codex_client import READ, WRITE, CodexClient, codex_error, reviewable
 from codex_events import prompt_input
-from test_agy_client import Wire
+from test_agy_client import Wire, slot_errors
 
 MODELS = [
     {"model": "visible", "isDefault": True, "defaultReasoningEffort": "low", "inputModalities": ["text", "image"],
@@ -142,6 +142,28 @@ class CodexTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prompt_input([{"type": "resource", "resource": {"blob": "binary"}}], True)
         self.assertFalse(self.wire.sent("turn/start"))
+
+    def test_malformed_model_and_patch_fields_are_ignored(self):
+        errors = self.enterContext(slot_errors())
+        self.wire.reply("initialize", {"userAgent": "Codex"})
+        self.wire.reply("account/read", {"account": {"type": "chatgpt"}})
+        self.wire.reply("model/list", {"data": [{**MODELS[0], "inputModalities": True}]})
+        self.client.open_session(self.done.append, self.errors.append)
+        self.wire.reply("thread/start", opened(self.root))
+        self.client.configure("first", "mode", WRITE, self.done.append, self.errors.append)
+        picture = {"type": "image", "mimeType": "image/png", "data": "QQ=="}
+        self.assertFalse(self.client.prompt("first", [picture], self.done.append, self.errors.append))
+        self.assertIn("이미지", self.errors.pop())
+        self.assertTrue(self.client.prompt("first", TEXT, self.done.append, self.errors.append))
+        self.wire.reply("turn/start", {"turn": {"id": "t"}})
+        # A stray field never replaces the patch that the screen shows and the approval covers.
+        for stray in (True, 7, "x", ["x"], {"changes": []}):
+            self.event("item/fileChange/patchUpdated", changes=[PATCH], item=stray)
+            self.assertEqual(self.events[-1][1]["codexChanges"], [PATCH])
+        self.event(FILE, "approve")
+        self.assertEqual(self.approvals[-1][-1]["toolCall"]["codexChanges"], [PATCH])
+        self.assertEqual(errors, [])
+        self.assertFalse(self.errors)
 
     def test_stream_and_turn_ids_keep_separate_requests_separate(self):
         self.start()

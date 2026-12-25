@@ -15,9 +15,9 @@ if (-not $ISCC) {
 }
 $ISCC = (Get-Command $ISCC -ErrorAction Stop).Source
 
-$versionMatch = Select-String -LiteralPath (Join-Path $root "mini_browser.py") -Pattern '^APP_VERSION = "([^"]+)"$'
+$versionMatch = Select-String -LiteralPath (Join-Path $root "app_version.py") -Pattern '^APP_VERSION = "([^"]+)"$'
 $appVersion = $versionMatch.Matches.Groups[1].Value
-if (-not $appVersion) { throw "Could not read APP_VERSION from mini_browser.py." }
+if (-not $appVersion) { throw "Could not read APP_VERSION from app_version.py." }
 if ([IO.Path]::GetFileName($MyOutputBaseFilename) -ne $MyOutputBaseFilename) {
     throw "MyOutputBaseFilename must be a file name, not a path."
 }

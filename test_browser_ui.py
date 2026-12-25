@@ -386,7 +386,9 @@ app.exec()
                 self.assertEqual(len(window.download_history), 20)
             finally:
                 window.shutdown_profile()
-                window.close()
+                # A step that failed above can leave a download running. Never wait for an answer then.
+                with patch.object(mb.QMessageBox, "question", return_value=mb.QMessageBox.StandardButton.Yes):
+                    window.close()
                 sip.delete(window)
                 self.app.processEvents()
 

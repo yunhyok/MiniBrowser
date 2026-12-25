@@ -1,4 +1,6 @@
 """Local, scripted ACP peer. Never starts a real service or reads login details."""
+import contextlib
+import sys
 import unittest
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -38,6 +40,17 @@ CHOICES = [
     {"optionId": "persist", "kind": "allow_always"}, {"optionId": "yes", "kind": "allow_once"},
     {"optionId": "no", "kind": "reject_once"},
 ]
+
+
+@contextlib.contextmanager
+def slot_errors():
+    """PyQt ends the process when a slot raises. Collect the error so that the test fails instead."""
+    errors, previous = [], sys.excepthook
+    sys.excepthook = lambda kind, error, trace: errors.append(error)
+    try:
+        yield errors
+    finally:
+        sys.excepthook = previous
 
 
 class Wire(QObject):

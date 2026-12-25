@@ -100,6 +100,11 @@ class AntigravityBrowserTests(BrowserFixture):
         panel.titleChanged.emit("Antigravity · A & B")
         self.assertEqual(win.tabs.tabText(0), "Antigravity · A && B")
         self.assertEqual(win.tabs.tabToolTip(0), "Antigravity · A & B")
+        # A conversation title is text, never markup that names a file to load.
+        panel.titleChanged.emit("<img src='file:///C:/a.png'>")
+        self.assertNotIn("<img", win.tabs.tabToolTip(0))
+        self.assertIn("&lt;img", win.tabs.tabToolTip(0))
+        panel.titleChanged.emit("Antigravity · A & B")
         bar = win.tabs.tabBar()
         QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(1).center())
         self.assertIs(win.current_browser(), self.web)
@@ -294,8 +299,13 @@ class AntigravityBrowserTests(BrowserFixture):
         win.tab_load_started(self.web)
         panel = win.open_antigravity()
         for action in (win.back_action, win.forward_action, win.reload_action, win.stop_action,
-                       win.bookmark_action, win.page_source_action, win.set_current_home_action):
+                       win.bookmark_action, win.page_source_action, win.set_current_home_action,
+                       *win.web_view_actions):
             self.assertFalse(action.isEnabled(), action.text())
+        win.find_action.trigger()
+        win.change_zoom(1)
+        self.assertTrue(win.find_bar.isHidden())
+        self.assertEqual(self.web.zoomFactor(), 1.0)
         win.reload_or_stop()
         win.show_page_source()
         win.toggle_current_bookmark()

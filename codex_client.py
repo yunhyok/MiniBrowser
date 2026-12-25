@@ -6,6 +6,7 @@ from pathlib import Path
 
 from agy_client import RpcClient, label_text, object_list, same_folder
 from agy_files import checked_path
+from app_version import APP_VERSION
 from codex_events import item_event, prompt_input, turn_event
 from codex_transport import CodexTransport
 
@@ -121,7 +122,7 @@ class CodexClient(RpcClient):
         self.caps = {"promptCapabilities": {"image": True, "embeddedContext": True}}
 
     def _init(self):
-        self.request("initialize", {"clientInfo": {"name": "minibrowser", "title": "MiniBrowser", "version": "0.6.0"}},
+        self.request("initialize", {"clientInfo": {"name": "minibrowser", "title": "MiniBrowser", "version": APP_VERSION}},
                      self._initialized, self._fail)
 
     def _initialized(self, result):
@@ -248,8 +249,9 @@ class CodexClient(RpcClient):
             fail("프로젝트를 다시 연결하세요.")
             return False
         model = settings["model"]
+        modalities = self.models[model].get("inputModalities")
         try:
-            inputs = prompt_input(blocks, "image" in (self.models[model].get("inputModalities") or []))
+            inputs = prompt_input(blocks, isinstance(modalities, list) and "image" in modalities)
         except ValueError as exc:
             fail(str(exc))
             return False
@@ -333,7 +335,8 @@ class CodexClient(RpcClient):
         if event:
             if "codexChanges" in event:
                 item = event["toolCallId"]
-                changes = (params.get("item") or params).get("changes")
+                # A patch update carries the changes itself; item events carry them in the item.
+                changes = (params if method == "item/fileChange/patchUpdated" else params["item"]).get("changes")
                 if method == "item/completed" or changes != turn.patches.get(item):
                     for request, owner in list(self._permissions.items()):
                         if owner == (sid, item):

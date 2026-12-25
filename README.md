@@ -1,4 +1,4 @@
-# MiniBrowser 0.6.0
+# MiniBrowser 0.7.0
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
@@ -53,7 +53,7 @@ On Windows, install both MiniBrowser and [Toggle External Connection 0.4.1 or la
 
 Run **MiniBrowserSetup.exe** and follow the Korean or English wizard. Choose all users or just your Windows account, then select the destination folder. To use the portable package, follow these steps.
 
-1. Extract **MiniBrowser-0.6.0-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.7.0-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe` with `_internal` beside it.
 
 Ordinary tabs use Qt WebEngine. Only one MiniBrowser process can own a profile at a time. Close older versions before starting the portable build.
@@ -68,13 +68,31 @@ Links opened by other applications use a new tab in the running MiniBrowser, pre
 
 Authentication pages may return to the original application through a custom protocol after you confirm the prompt. The original application must already register that protocol. HTTP callbacks to a local application also work as ordinary web navigation. This does not bypass authentication providers that reject embedded browsers, or change apps that use their own browser or authentication window.
 
+## Find, zoom and fullscreen in web tabs
+
+| Shortcut | Action |
+| --- | --- |
+| **Ctrl+F** | Find text in the page. **Enter** or **F3** goes to the next match, **Shift+Enter** or **Shift+F3** to the previous one. **Esc** closes the bar. |
+| **Ctrl++** / **Ctrl+-** / **Ctrl+0** | Zoom the current tab in or out in browser steps from 25% to 500%, or return to 100%. **Ctrl+=** and **Ctrl+wheel** also zoom. The status bar shows the new level. |
+| **Esc** | Leave a fullscreen page, or stop a page that is still loading. Otherwise the key goes to the page. |
+
+The same commands are in the **View** menu. Videos and slides can use the whole screen from their own fullscreen button. MiniBrowser then names the site and shows how to leave. Switching or closing the tab also returns the window to its previous size. A tab keeps its zoom level when it moves to another site. A search ends when its page is replaced or another tab comes to the front.
+
+- A tab or popup that a site opens only to start a download closes by itself once the download begins. A page can close its own tab with `window.close()`, except the last one.
+- A form posted to an address that looks like a file, such as an export ending in `.zip`, keeps its method and fields.
+- Closing MiniBrowser while downloads are running asks first. **Cancel downloads in progress** in the Downloads menu stops all of them.
+- Page titles and bookmark names appear as plain text in tabs and tooltips, even when they contain `&` or HTML.
+- After an unexpected error in the interface, MiniBrowser keeps tabs, downloads and CLI sessions open. It records the time, version, error type and code location in `%LOCALAPPDATA%\MiniBrowser\error.log`, never page addresses or message text.
+
+[한국어 사용 안내 · 웹 탭](docs/browser-ko.md)
+
 ## Controls and fixes
 
 - Matching Windows line icons and a house-shaped Home button. The title bar includes the application name and version.
 - New Tab follows the last tab as tabs open, close, or change title. On narrow windows, the tab strip scrolls while New Tab stays reachable.
 - The Downloads button turns blue and shows the active count as soon as a download is accepted. Click it or press `Ctrl+J` for live progress, completion, cancellation, and failure details. Completed entries open their saved folder; the menu also opens the current downloads folder. Completion no longer interrupts browsing with a dialog. The menu keeps all active downloads and the last 20 finished downloads for the current session.
 - The address field has an accessible label. Back/Forward reflect actual history; Reload switches to Stop while loading.
-- `Ctrl+L` address, `Ctrl+T` new tab, `Ctrl+W` close tab, `Ctrl+Tab` / `Ctrl+Shift+Tab` switch tabs, `Esc` stop, `Alt+Home` home.
+- `Ctrl+L` address, `Ctrl+T` new tab, `Ctrl+W` close tab, `Ctrl+Tab` / `Ctrl+Shift+Tab` switch tabs, `Ctrl+F` find, `Ctrl++` / `Ctrl+-` / `Ctrl+0` zoom, `Esc` stop loading, `Alt+Home` home.
 - Persistent web profile and saved home page restored on startup; atomic settings saves report failures.
 - Existing and concurrent same-name downloads are preserved. Popup pages are released on close; external application links from clicks or main-frame web redirects require confirmation.
 
@@ -85,6 +103,7 @@ The [0.2.0 review and validation notes](docs/review-2026-09-10.md) are historica
 The native tab starts in `antigravity_tab.py`. The `agy_*.py` modules handle workspace state, Qt widgets, local files and Agent Client Protocol messages. Tests use a temporary project and a local stand-in for the CLI, so CI needs no account or access to a model.
 
 - `mini_browser.py`: main source file
+- `app_version.py`: the version shown in the window, sent to both CLIs and read by the build scripts and the release workflow
 - `browser_instance.py`: profile lock and forwarding external launches to the running browser
 - `MiniBrowser.spec`: PyInstaller spec file
 - `assets\minibrowser.ico`: application and installer icon
@@ -125,9 +144,11 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build creates `dist\MiniBrowser-0.6.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
+The same build creates `dist\MiniBrowser-0.7.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
 
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
+
+To publish a release, change `app_version.py`, add `docs/release-notes/v<version>.md` and run the **Installer release** workflow with the tag `v<version>`. The first line of that file is the release title and the rest is the description. The workflow tests, builds and verifies the installer, then creates the tag and the release. Clear **publish** to build and verify without releasing.
 
 `-SkipAppBuild` can reuse a previously built application. Packaging rejects an old output folder containing `runtime`; rebuild normally to create a clean package.
 
