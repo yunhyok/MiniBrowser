@@ -73,7 +73,7 @@ DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 CHATGPT_URL = "https://chatgpt.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.5.0"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),

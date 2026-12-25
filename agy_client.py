@@ -10,7 +10,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from agy_files import checked_path
 from agy_transport import AcpTransport
 
-CHANGED_FOLDER = "선택한 폴더가 바뀌었거나 접근할 수 없습니다. 이 프로젝트를 닫고 폴더를 다시 선택하세요."
+CHANGED_FOLDER = "작업 폴더가 바뀌었거나 접근할 수 없습니다. 위치를 확인한 후 다시 여세요."
 
 
 def label_text(value, limit=160):
@@ -137,7 +137,7 @@ class RpcClient(QObject):
 
     def request(self, method, params, success, failure, timeout=60000):
         if self.closing or not self.wire.is_running():
-            failure("연결이 끊겼습니다. 프로젝트를 다시 연결하세요.")
+            failure("연결이 끊겼습니다. CLI를 다시 연결하세요.")
             return False
         if method not in ("session/close", "thread/unsubscribe", "turn/interrupt") and not self.same_project():
             failure(CHANGED_FOLDER)
@@ -274,7 +274,7 @@ class AcpClient(RpcClient):
     def _init(self):
         self.request("initialize", {
             "protocolVersion": 1, "clientCapabilities": {},
-            "clientInfo": {"name": "MiniBrowser", "version": "0.4.1"},
+            "clientInfo": {"name": "MiniBrowser", "version": "0.5.0"},
         }, self._initialized, self._fail)
 
     def _initialized(self, data):

@@ -60,6 +60,8 @@ QPlainTextEdit#Details {font-family:Consolas,"Malgun Gothic";font-size:13px;bord
 QToolButton:focus, QPushButton:focus, QLineEdit:focus, QToolButton#Selector:focus,
 QToolButton#Project:focus, QToolButton#Primary:focus, QPushButton#Primary:focus {border:1px solid #8fc1ff;}
 QScrollArea, QScrollArea > QWidget > QWidget {background:transparent;border:none;}
+QProgressBar {background:#15181d;border:0;border-radius:3px;}
+QProgressBar::chunk {background:#8fc1ff;border-radius:3px;}
 QScrollBar:vertical {background:transparent;width:10px;}
 QScrollBar:horizontal {background:transparent;height:10px;}
 QScrollBar::handle {background:#555e69;min-width:22px;min-height:22px;border-radius:4px;}
@@ -107,6 +109,7 @@ _PATHS = {
     "file": "M5 3h9l5 5v13H5z M14 3v6h5M9 13h6M9 17h5",
     "plan": "M4 5l2 2 3-4M12 6h8M4 12l2 2 3-4M12 13h8M5 19h2M12 19h8",
     "jobs": "M2 12h5l3-8 4 16 3-8h5",
+    "usage": "M4 19h16M6 15v-4M12 15V5M18 15V8",
     "fork": "M6 4v11c0 3 2 5 5 5h2M6 10h6q6 0 6-5V4M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M16 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
     "pin": "M9 3l11 0-2 3v5l3 3H6l3-3V6L7 3z M13 14v7",
 }

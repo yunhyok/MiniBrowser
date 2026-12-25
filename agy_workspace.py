@@ -1,4 +1,4 @@
-"""One user-selected project, its ACP connection, and independent live conversations."""
+"""One local working directory, its CLI connection, and independent live conversations."""
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -53,12 +53,14 @@ def allow_close(owner, chats):
 class Workspace(QWidget):
     changed = pyqtSignal()
 
-    def __init__(self, root, sessions, client_factory=AcpClient, identity=None):
+    def __init__(self, root, sessions, client_factory=AcpClient, identity=None, *, general=False):
         super().__init__()
         self.root = root
         self.identity = identity
         self.sessions = sessions
-        self.name = Path(root).name or root
+        self.general = general
+        self.name = "일반 대화" if general else Path(root).name or root
+        self.close_label = "일반 대화 모두 닫기" if general else "현재 프로젝트 닫기"
         self.factory = client_factory
         self.provider = getattr(client_factory, "provider", "Antigravity")
         self.client = None
@@ -68,7 +70,8 @@ class Workspace(QWidget):
         self.cursor = ""
         self.early = {}
         self.listing = False
-        self.left_pref = self.right_pref = None
+        self.left_pref = None
+        self.right_pref = False if general else None
         self.left = self.right = False
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.split = QSplitter(Qt.Orientation.Horizontal)
@@ -119,13 +122,13 @@ class Workspace(QWidget):
         self.search.returnPressed.connect(self._first_match)
         layout.addWidget(self.search)
         heading = row(margins=(5, 2, 0, 0))
-        heading.addWidget(label("프로젝트 대화", "Section"))
+        heading.addWidget(label("일반 대화" if self.general else "프로젝트 대화", "Section"))
         heading.addStretch()
         self.refresh = tool("refresh", "CLI 대화 기록 새로 고침", self.refresh_history, size=16)
         heading.addWidget(self.refresh)
         layout.addLayout(heading)
         self.list = QListWidget()
-        self.list.setAccessibleName("현재 프로젝트 대화")
+        self.list.setAccessibleName("일반 대화" if self.general else "현재 프로젝트 대화")
         self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.itemClicked.connect(self._choose)
@@ -161,7 +164,7 @@ class Workspace(QWidget):
         self.client.updated.connect(self._update)
         self.client.permission.connect(self._permission)
         self.headline.setText(f"{self.provider} 연결 중…")
-        self.info.setText("선택한 프로젝트에서 로컬 CLI를 시작합니다.")
+        self.info.setText("일반 대화 전용 폴더에서 CLI를 시작합니다." if self.general else "선택한 프로젝트에서 로컬 CLI를 시작합니다.")
         self.connection.setText("연결 중…")
         self.retry.hide()
         self.listing = False
@@ -177,7 +180,7 @@ class Workspace(QWidget):
         if self.closed or self.client and self.client.starting:
             return
         if any(c.turns for c in self.chats) and not confirm(
-            self, "프로젝트 다시 연결", "이 폴더에서 진행 중인 모든 작업에 중지를 요청합니다.\n"
+            self, "일반 대화 다시 연결" if self.general else "프로젝트 다시 연결", "이 폴더에서 진행 중인 모든 작업에 중지를 요청합니다.\n"
             "이미 적용된 변경은 유지됩니다. 다른 프로젝트의 작업은 계속됩니다.", "다시 연결"
         ):
             return
@@ -185,7 +188,7 @@ class Workspace(QWidget):
             self.client.shutdown()
             self.client.deleteLater()
         for chat in self.chats:
-            chat.offline("프로젝트에 다시 연결한 후 대화를 다시 열 수 있습니다.")
+            chat.offline("CLI에 다시 연결한 후 대화를 다시 열 수 있습니다.")
         self._connect()
 
     def _ready(self):
@@ -288,7 +291,7 @@ class Workspace(QWidget):
         self.archive.setVisible(bool(others))
         self.archive.setText(("CLI 기록 접기" if self.archive.isChecked() else "CLI 기록 보기") + f" ({others})")
         if not self.sessions.persisted:
-            self.history_note.setText("대화와 프로젝트의 연결 정보를 저장할 수 없습니다.")
+            self.history_note.setText("대화와 폴더의 연결 정보를 저장할 수 없습니다.")
             self.history_note.show()
         self._filter(self.search.text())
         bar.setValue(old_scroll)
@@ -389,7 +392,7 @@ class Workspace(QWidget):
         title = replace.title if replace else self.history.get(sid, ("새 대화", ""))[0]
         if fork:
             title = "분기 · " + (live.title if live else title)
-        chat = Conversation(self.client, "" if fork else sid, title)
+        chat = Conversation(self.client, "" if fork else sid, title, general=self.general)
         chat.has_turn = bool(sid or fork)
         activate = not replace or replace is self.current()
         if replace:
@@ -409,7 +412,7 @@ class Workspace(QWidget):
             actual = result.get("sessionId", chat.sid)
             if (not isinstance(actual, str) or not actual or (chat.sid and actual != chat.sid)
                     or self.lookup(actual) not in (None, chat)):
-                fail("CLI가 대화 식별자를 확인하지 못했습니다. 프로젝트를 다시 연결하세요.")
+                fail("CLI가 대화 식별자를 확인하지 못했습니다. 다시 연결하세요.")
                 return
             chat.sid = actual
             for update in self.early.pop(actual, []):

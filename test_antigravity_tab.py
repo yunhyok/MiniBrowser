@@ -89,6 +89,92 @@ class TabTests(unittest.TestCase):
         self.assertEqual(json.loads(self.state.read_text(encoding="utf-8")), [])
         self.assertTrue(self.file.is_file())
 
+    def test_general_chat_uses_its_own_folder_and_preserves_drafts_across_switches(self):
+        self.assertFalse(self.tab.chat_dir.exists())
+        with patch("antigravity_tab.QFileDialog.getExistingDirectory") as picker:
+            self.tab.start_btn.click()
+            picker.assert_not_called()
+        self.trust.assert_not_called()
+        p = self.tab.current()
+        wire = p.client.wire
+        self.assertTrue(p.general)
+        self.assertEqual(Path(wire.root), self.state.parent / "antigravity-chat")
+        self.assertTrue(Path(wire.root).is_dir())
+        self.assertFalse(self.state.exists())
+        wire.reply("initialize", CAPS)
+        for method in ("session/list", "session/new"):
+            self.assertEqual(wire.sent(method)[0]["params"]["cwd"], wire.root)
+        wire.reply("session/list", {"sessions": [{"sessionId": "other", "title": "프로젝트", "cwd": str(self.proj)}]})
+        wire.reply("session/new", {"sessionId": "general", "configOptions": CONFIG})
+        self.app.processEvents()
+        chat = p.current()
+        self.assertFalse(p.history)
+        self.assertFalse(p.right)
+        self.assertIn("일반 대화", self.tab.folders.text())
+        self.assertNotIn("프로젝트", chat.intro_note.text())
+        self.tab.resize(320, 392)
+        self.app.processEvents()
+        self.assertLess(self.tab.more.geometry().right(), 320)
+        self.assertTrue(chat.composer.send.isVisible())
+        self.assertEqual(chat.body.currentWidget().horizontalScrollBar().maximum(), 0)
+        self.send(chat, "테스트 질문")
+        wire.update("general", "agent_message_chunk", content={"type": "text", "text": "테스트 답변"})
+        wire.reply("session/prompt", {"stopReason": "end_turn"})
+        self.assertIn("테스트 답변", chat.thread.export_text())
+        self.assertEqual(self.tab.sessions.by_id, {"general": wire.root})
+        chat.populate("일반 초안")
+        project_chat = self.open()
+        project_chat.populate("프로젝트 초안")
+        menu = QMenu(self.tab)
+        self.tab._project_menu(menu)
+        next(a for a in menu.actions() if "프로젝트 없이" in a.text()).trigger()
+        self.assertIs(self.tab.current(), p)
+        self.assertIs(p.current(), chat)
+        self.assertEqual(chat.composer.edit.toPlainText(), "일반 초안")
+        self.assertEqual(project_chat.composer.edit.toPlainText(), "프로젝트 초안")
+        self.assertEqual(self.tab.recent, [str(self.proj)])
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8")), [str(self.proj)])
+        self.tab.new_chat()
+        self.assertEqual(len(wire.sent("session/new")), 2)
+        self.assertEqual(len(self.tab.projects), 2)
+
+    def test_general_chat_shortcut_history_and_replaced_directory(self):
+        self.tab.new_chat()
+        p = self.tab.current()
+        wire = p.client.wire
+        self.tab.sessions.remember(wire.root, "old")
+        wire.reply("initialize", CAPS)
+        wire.reply("session/list", {"sessions": [{"sessionId": "old", "title": "이전 대화", "cwd": wire.root}]})
+        wire.reply("session/new", {"sessionId": "new"})
+        p._choose(p.list.item(1))
+        self.assertEqual(wire.sent("session/load")[-1]["params"], {
+            "sessionId": "old", "cwd": wire.root, "mcpServers": []})
+        wire.reply("session/load", {})
+        self.tab.chat_dir.rename(self.state.parent / "previous")
+        self.tab.chat_dir.mkdir()
+        chat = p.current()
+        chat.populate("보내면 안 되는 초안")
+        chat.composer.send.click()
+        self.assertFalse(wire.sent("session/prompt"))
+        self.assertIn("초안", chat.composer.edit.toPlainText())
+
+    def test_general_chat_never_falls_back_to_another_directory(self):
+        folder = self.tab.chat_dir
+        folder.parent.mkdir()
+        folder.write_text("existing", encoding="utf8")
+        with patch("antigravity_tab.QMessageBox.warning") as warning:
+            self.tab.start_btn.click()
+        warning.assert_called_once()
+        self.assertFalse(self.tab.projects)
+        self.assertEqual(folder.read_text(encoding="utf8"), "existing")
+        folder.unlink()
+        folder.mkdir()
+        (folder / "existing.txt").touch()
+        self.trust.return_value = False
+        self.tab.start_btn.click()
+        self.trust.assert_called_once()
+        self.assertFalse(self.tab.projects)
+
     def test_history_is_filtered_and_replay_precedes_load_reply(self):
         self.open(history={"sessions": [
             {"sessionId": "remote", "cwd": str(self.root), "title": "other"},

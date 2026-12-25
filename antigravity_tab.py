@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 from agy_client import AcpClient, same_folder
 from agy_files import checked_path
 from agy_transport import find_agy
+from agy_usage import UsageDialog
 from agy_widgets import (
     STYLE,
     ElideLabel,
@@ -127,6 +128,8 @@ class AntigravityTab(QWidget):
         self.recent = load_paths(self.state_path)
         self.sessions = SessionIndex(self.state_path.with_suffix(".sessions.json"))
         self.client_factory = client_factory
+        self.chat_dir = self.state_path.with_name("antigravity-chat") if self.provider == "Antigravity" else None
+        self.usage_dialog = None
         self.projects = []
         self.closed = False
         self.last_title = self.provider
@@ -138,7 +141,7 @@ class AntigravityTab(QWidget):
         layout.addWidget(self.pages, 1)
         self.home = self._welcome()
         self.pages.addWidget(self.home)
-        self.setFocusProxy(self.open_btn)
+        self.setFocusProxy(self.start_btn)
         self._render_recent()
         self._sync()
         self._key("Ctrl+O", self.choose_project)
@@ -156,6 +159,7 @@ class AntigravityTab(QWidget):
 
     def _header(self):
         header = frame("Header")
+        header.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout = row(header, (9, 6, 9, 6), 5)
         self.toggle_history = tool("left", "대화 목록 (Ctrl+B)", self.toggle_left)
         self.toggle_history.setCheckable(True)
@@ -194,15 +198,27 @@ class AntigravityTab(QWidget):
         main.addStretch(4)
         main.addWidget(symbol(self.glyph, 66, "#8fc1ff"), 0, center)
         main.addWidget(label(self.provider, "Hero"), 0, center)
-        desc = label("내 PC의 프로젝트를 열어 코드 작성과 검토를 시작하세요.", "Caption", True)
+        intro = ("바로 대화하거나 작업할 프로젝트를 선택하세요." if self.chat_dir else
+                 "내 PC의 프로젝트를 열어 코드 작성과 검토를 시작하세요.")
+        desc = label(intro, "Caption", True)
         desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         main.addWidget(desc)
         main.addSpacing(11)
-        self.open_btn = button("프로젝트 폴더 열기", self.choose_project, "folder", True)
-        self.open_btn.setMinimumWidth(210)
-        self.open_btn.setStyleSheet("QPushButton#Primary {min-height:30px; padding:6px 18px; font-size:15px;}")
+        self.open_btn = button("프로젝트 폴더 열기", self.choose_project, "folder", not self.chat_dir)
         self.open_btn.setToolTip("폴더 선택 (Ctrl+O)")
-        main.addWidget(self.open_btn, 0, center)
+        actions = [self.open_btn]
+        if self.chat_dir:
+            chat = button("프로젝트 없이 대화", self.open_general_chat, "chat", True)
+            chat.setToolTip("일반 대화 열기 · 전용 폴더에서 CLI 권한 규칙 적용")
+            actions.insert(0, chat)
+        self.start_btn = actions[0]
+        for action in actions:
+            action.setMinimumWidth(218)
+            action.setStyleSheet("QPushButton {min-height:30px; padding:6px 18px; font-size:15px;}")
+            main.addWidget(action, 0, center)
+        if self.chat_dir:
+            main.addWidget(tool("usage", "모델 그룹별 남은 한도와 초기화 시각", self.show_usage,
+                                "사용량 확인"), 0, center)
         main.addSpacing(12)
         self.recent_card = frame("Card")
         self.recent_layout = box(self.recent_card, (12, 10, 12, 10), 4)
@@ -237,7 +253,8 @@ class AntigravityTab(QWidget):
             layout.addWidget(tool("x", "최근 목록에서만 지우기", lambda _, p=root: self._forget(p), size=15))
             self.recent_layout.addWidget(line)
         if self.cli_path():
-            self.cli_note.setText(f"{self.provider} CLI 설치 확인   ·   폴더를 열면 연결됩니다.")
+            note = "일반 대화에도 CLI 권한 규칙이 적용됩니다." if self.chat_dir else "폴더를 열면 연결됩니다."
+            self.cli_note.setText(f"{self.provider} CLI 설치 확인   ·   {note}")
         else:
             self.cli_note.setText(f"{self.provider} CLI를 찾지 못했습니다. 설치 경로를 확인하세요.")
 
@@ -258,33 +275,46 @@ class AntigravityTab(QWidget):
         page = self.pages.currentWidget()
         return page if isinstance(page, Workspace) else None
 
+    def open_general_chat(self):
+        if self.chat_dir:
+            self.open_project(self.chat_dir)
+
     def open_project(self, path):
         if self.closed:
             return
         folder = Path(path)
         root = str(folder)
+        general = folder == self.chat_dir
         for existing in self.projects:
             if same_folder(existing.root, root):
                 self.activate(existing)
                 return
         try:
+            if general:
+                # ACP needs an absolute cwd. Keep it separate from the browser profile and user projects.
+                checked_path(folder.parent.parent, folder, directory=True, allow_missing=True)
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             identity = checked_path(folder, folder, directory=True)
+            needs_trust = not general or any(folder.iterdir())
         except (OSError, ValueError) as exc:
             reason = str(exc) if isinstance(exc, ValueError) else "폴더 위치와 접근 권한을 확인하세요."
-            QMessageBox.warning(self, "프로젝트 열기", reason)
+            QMessageBox.warning(self, "일반 대화 열기" if general else "프로젝트 열기", reason)
             return
-        if not confirm(self, f"이 폴더에서 {self.provider} CLI를 실행할까요?",
-                       f"{root}\n\nCLI가 프로젝트 설정을 불러오고 파일 수정과 명령 실행을 할 수 있습니다. "
-                       "파일 내용과 요청은 AI 서비스로 전달될 수 있습니다.\n\n"
-                       f"{self.permission_note(folder)}"
-                       "사용이 허용된 신뢰할 수 있는 폴더만 여세요.", "프로젝트 열기"):
+        if needs_trust and not confirm(
+            self, "일반 대화 폴더에 기존 파일이 있습니다." if general else f"이 폴더에서 {self.provider} CLI를 실행할까요?",
+            f"{root}\n\nCLI가 폴더 설정을 불러오고 파일 수정과 명령 실행을 할 수 있습니다. "
+            "파일 내용과 요청은 AI 서비스로 전달될 수 있습니다.\n\n"
+            f"{self.permission_note(folder)}사용이 허용된 신뢰할 수 있는 폴더만 여세요.",
+            "일반 대화 열기" if general else "프로젝트 열기",
+        ):
             return
-        project = Workspace(root, self.sessions, self.client_factory, identity)
+        project = Workspace(root, self.sessions, self.client_factory, identity, general=general)
         project.changed.connect(self._sync)
         self.projects.append(project)
         self.pages.addWidget(project)
-        self.recent = [root] + [p for p in self.recent if not same_folder(p, root)][:7]
-        self.save_note.setVisible(not save_paths(self.state_path, self.recent))
+        if not general:
+            self.recent = [root] + [p for p in self.recent if not same_folder(p, root)][:7]
+            self.save_note.setVisible(not save_paths(self.state_path, self.recent))
         self.activate(project)
         project.start()
 
@@ -292,7 +322,7 @@ class AntigravityTab(QWidget):
         if project is None:
             self._render_recent()
             self.pages.setCurrentWidget(self.home)
-            self.setFocusProxy(self.open_btn)
+            self.setFocusProxy(self.start_btn)
         elif project in self.projects:
             self.pages.setCurrentWidget(project)
             if chat:
@@ -321,9 +351,14 @@ class AntigravityTab(QWidget):
         self.toggle_history.setChecked(bool(project and project.left))
         self.review.setChecked(bool(project and project.right))
         name = project.name if project else "프로젝트"
-        width = max(52, min(220, int(self.width() * .26) - 30))
+        compact = self.width() < 400
+        style = Qt.ToolButtonStyle
+        self.folders.setToolButtonStyle(style.ToolButtonTextOnly if compact else style.ToolButtonTextBesideIcon)
+        self.jobs.setToolButtonStyle(style.ToolButtonIconOnly if compact else style.ToolButtonTextBesideIcon)
+        width = max(68, min(220, int(self.width() * .26) - 30))
         name = self.folders.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, width)
         self.folders.setText(name.replace("&", "&&") + "  ▾")
+        self.folders.setIcon(icon("chat" if project and project.general else "folder"))
         self.folders.setToolTip(project.root if project else "프로젝트 전환")
         self.title.setText(chat.title if chat else "")
         chats = self.all_chats()
@@ -332,6 +367,7 @@ class AntigravityTab(QWidget):
         unread = sum(c.new_updates for c in chats)
         summary = f"승인 {waiting}" if waiting else f"진행 {working}" if working else f"답변 {unread}" if unread else ""
         self.jobs.setText(summary or "작업")
+        self.jobs.setToolTip(summary or "모든 작업 보기")
         self.jobs.setIcon(icon("clock", "#ffc389") if waiting else icon("jobs"))
         title = self.provider + (" · " + summary if summary else "")
         if title != self.last_title:
@@ -351,10 +387,12 @@ class AntigravityTab(QWidget):
             project.show_review("" if project.right else "current")
 
     def new_chat(self):
+        if not self.current():
+            if not self.chat_dir:
+                return self.choose_project()
+            self.open_general_chat()
         if project := self.current():
             project.new_chat()
-        else:
-            self.choose_project()
 
     def search(self):
         if project := self.current():
@@ -367,18 +405,24 @@ class AntigravityTab(QWidget):
 
     def _project_menu(self, menu):
         menu.clear()
+        if self.chat_dir:
+            action = menu_action(menu, "프로젝트 없이 대화", self.open_general_chat, "chat")
+            action.setCheckable(True)
+            action.setChecked(bool(self.current() and self.current().general))
         menu_action(menu, "프로젝트 폴더 열기    Ctrl+O", self.choose_project, "add")
         menu_action(menu, "최근 프로젝트", lambda: self.activate(None), "clock")
-        menu.addSeparator()
         for project in self.projects:
+            if project.general:
+                continue
             text = menu.fontMetrics().elidedText(project.root, Qt.TextElideMode.ElideMiddle, 430)
             action = menu_action(menu, text, lambda p=project: self.activate(p), "folder")
             action.setCheckable(True)
             action.setChecked(project is self.current())
         if project := self.current():
             menu.addSeparator()
-            menu_action(menu, "프로젝트 경로 복사", lambda: QApplication.clipboard().setText(project.root), "copy")
-            menu_action(menu, "현재 프로젝트 닫기", self.close_project, "x")
+            menu_action(menu, "대화 폴더 경로 복사" if project.general else "프로젝트 경로 복사",
+                        lambda: QApplication.clipboard().setText(project.root), "copy")
+            menu_action(menu, project.close_label, self.close_project, "x")
 
     def _jobs_menu(self, menu):
         menu.clear()
@@ -394,6 +438,9 @@ class AntigravityTab(QWidget):
         menu.clear()
         project = self.current()
         chat = project.current() if project else None
+        if self.chat_dir:
+            menu_action(menu, "사용량 확인", self.show_usage, "usage")
+            menu.addSeparator()
         if chat:
             idle = not chat.turns and not chat.loading and not chat.setting
             menu_action(menu, "대화 검색    Ctrl+Shift+F", self.search, "left")
@@ -402,14 +449,27 @@ class AntigravityTab(QWidget):
             menu_action(menu, "대화 저장    Ctrl+Shift+S", self.export, "file", chat.has_turn)
             menu_action(menu, "대화 닫기", project.close_chat, "x", idle)
             menu.addSeparator()
-            for key, name, glyph in (("files", "프로젝트 파일", "folder"), ("diff", "변경 비교", "diff"),
+            files = "일반 대화 파일" if project.general else "프로젝트 파일"
+            for key, name, glyph in (("files", files, "folder"), ("diff", "변경 비교", "diff"),
                                      ("plan", "작업 계획", "plan")):
                 menu_action(menu, name, lambda s=key: project.show_review(s), glyph)
             menu.addSeparator()
         if project:
-            menu_action(menu, "프로젝트 다시 연결", project.reconnect, "refresh", not project.client.starting)
-            menu_action(menu, "현재 프로젝트 닫기", self.close_project, "x")
+            menu_action(menu, "일반 대화 다시 연결" if project.general else "프로젝트 다시 연결",
+                        project.reconnect, "refresh", not project.client.starting)
+            menu_action(menu, project.close_label, self.close_project, "x")
         menu_action(menu, "연결 방법 및 단축키", self.help, "tools")
+
+    def show_usage(self):
+        if self.closed or not self.chat_dir:
+            return
+        if not self.usage_dialog:
+            self.usage_dialog = UsageDialog(self)
+        if not self.usage_dialog.isVisible():
+            self.usage_dialog.refresh()
+            self.usage_dialog.show()
+        self.usage_dialog.raise_()
+        self.usage_dialog.activateWindow()
 
     def cli_path(self):
         return find_agy()
@@ -424,8 +484,12 @@ class AntigravityTab(QWidget):
         path = find_agy()
         return [
             ("Antigravity CLI", path or "공식 CLI를 설치해 주세요. 기본 설치 위치는 %LOCALAPPDATA%\\agy\\bin\\agy.exe입니다."),
-            ("로그인과 연결", ("PowerShell에서 agy login으로 로그인하세요. 프로젝트를 열면 agy acp가 시작됩니다. "
-             "연결이 끊기면 우측 상단 메뉴에서 프로젝트 다시 연결을 선택하세요.")),
+            ("로그인과 연결", ("PowerShell에서 agy login으로 로그인하세요. 일반 대화나 프로젝트를 열면 agy acp가 시작됩니다. "
+             "연결이 끊기면 오른쪽 위 메뉴에서 다시 연결하세요.")),
+            ("프로젝트 없이 대화", ("시작 화면이나 왼쪽 위 폴더 메뉴에서 여세요. 일반 대화는 아래 폴더의 파일을 공유하며 "
+             f"기존 CLI 권한 규칙이 적용됩니다.\n{self.chat_dir}")),
+            ("사용량 확인", ("시작 화면이나 오른쪽 위 … 메뉴에서 모델 그룹별 남은 한도를 확인하세요. "
+             "입력란 아래의 문맥 비율은 현재 대화가 차지하는 토큰 비율입니다.")),
             ("로컬 프로젝트와 권한", ("CLI가 파일을 읽고 수정하며 명령을 실행합니다. 각 작업에는 기존 CLI 권한 규칙이 적용됩니다. "
              "표시된 승인 요청은 이번 한 번만 허용하거나 거부할 수 있습니다. 기본 모드도 임시 폴더나 허용된 경로에서는 변경이 바로 저장될 수 있습니다.")),
             ("대화 기록과 변경", ("MiniBrowser에서 연 대화는 폴더별로 표시합니다. 그 외 대화는 CLI 기록에서 선택하세요. "
@@ -480,6 +544,8 @@ class AntigravityTab(QWidget):
         if self.closed:
             return
         self.closed = True
+        if self.usage_dialog:
+            self.usage_dialog.close()
         for project in self.projects:
             project.shutdown()
 

@@ -1,4 +1,4 @@
-# MiniBrowser 0.4.1
+# MiniBrowser 0.5.0
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
@@ -22,8 +22,11 @@ Select a trusted local folder in **Codex** to connect to the installed [Codex CL
 
 ## Antigravity
 
-Choose **Antigravity** in the toolbar or press **Ctrl+Shift+A**. Select a trusted local folder to start the installed [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) over its private standard input and output. The Windows package includes the tab. Install the CLI separately and run `agy login` if needed. Web browsing works independently.
+Choose **Antigravity** in the toolbar or press **Ctrl+Shift+A**. Choose **프로젝트 없이 대화** to chat without selecting a project, or **프로젝트 폴더 열기** to work in a trusted local folder. Install the [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) separately and run `agy login` if needed. Web browsing works independently.
 
+- Press **Ctrl+N** on the welcome screen to start a general chat. Inside a project, the same shortcut starts a chat there. Switch between open projects and general chats from the top-left menu.
+- General chats share a dedicated working folder at `%LOCALAPPDATA%\MiniBrowser\antigravity-chat`. It stays out of recent projects. Normal CLI permissions apply, including file changes and command execution.
+- Choose **사용량 확인** on the welcome screen or from the **…** menu to check [account usage](https://antigravity.google/docs/cli/commands/usage/) with `agy usage --json`. The dialog shows usage, remaining percentages and local reset times when available. The context percentage below the editor measures the current conversation separately.
 - Select any web tab in the same strip or press **Ctrl+Shift+A** again to return to the last web page. Drafts and active requests stay open. A search or address entered from Antigravity opens in a new web tab.
 - Switch projects, search conversations, fork a discussion, monitor background tasks and export messages to Markdown.
 - Choose the model, thinking level and mode offered by your account. Send additional instructions while a task runs, or stop the turn.
@@ -48,7 +51,7 @@ On Windows, install both MiniBrowser and [Toggle External Connection 0.4.1 or la
 
 Run **MiniBrowserSetup.exe** and follow the Korean or English wizard. Choose all users or just your Windows account, then select the destination folder. To use the portable package, follow these steps.
 
-1. Extract **MiniBrowser-0.4.1-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.5.0-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe` with `_internal` beside it.
 
 Ordinary tabs use Qt WebEngine. Only one MiniBrowser process can own a profile at a time. Close older versions before starting the portable build.
@@ -120,7 +123,7 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build creates `dist\MiniBrowser-0.4.1-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
+The same build creates `dist\MiniBrowser-0.5.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
 
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 

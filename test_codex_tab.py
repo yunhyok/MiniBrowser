@@ -9,7 +9,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PyQt6.QtGui import QEnterEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMenu
 
 from antigravity_tab import AntigravityTab
 from codex_tab import CodexTab
@@ -79,6 +79,14 @@ class CodexTabTests(unittest.TestCase):
             self.assertEqual(chat.controls_box.verticalScrollBar().maximum(), 0)
 
     def test_project_trust_state_and_modes_are_separate_from_antigravity(self):
+        self.assertIs(self.tab.start_btn, self.tab.open_btn)
+        with patch("antigravity_tab.QFileDialog.getExistingDirectory", return_value="") as choose:
+            self.tab.new_chat()
+            choose.assert_called_once()
+        menu = QMenu(self.tab)
+        for build in (self.tab._project_menu, self.tab._more_menu):
+            build(menu)
+            self.assertFalse(any("사용량" in a.text() or "프로젝트 없이" in a.text() for a in menu.actions()))
         self.confirm.return_value = False
         self.tab.open_project(self.folder)
         self.assertFalse(self.tab.projects)

@@ -21,7 +21,13 @@ from agy_transcript import PermissionCard, Transcript
 from agy_widgets import ElideLabel, box, button, icon, label, row, symbol, tool
 
 
-def examples():
+def examples(general):
+    if general:
+        return (
+            ("chat", "개념 설명", "다음 개념을 쉬운 예시와 함께 설명해 줘.\n"),
+            ("file", "글 다듬기", "다음 글의 의미를 유지하면서 자연스럽게 다듬어 줘.\n"),
+            ("plan", "요약", "다음 내용의 핵심을 세 줄로 요약해 줘.\n"),
+        )
     return (
         ("folder", "구조 파악", "이 프로젝트의 폴더 구조와 주요 진입점, 실행 방법을 설명해 줘. 파일은 수정하지 마."),
         ("diff", "변경 검토", "현재 작업 중인 변경 사항을 검토하고 오류 가능성을 중요한 순서대로 알려 줘. 아직 수정하지 마."),
@@ -34,7 +40,7 @@ class Conversation(QWidget):
     reviewRequested = pyqtSignal(str)
     reloadRequested = pyqtSignal()
 
-    def __init__(self, client, sid="", title="새 대화"):
+    def __init__(self, client, sid="", title="새 대화", *, general=False):
         super().__init__()
         self.client = client
         self.sid = sid
@@ -75,7 +81,7 @@ class Conversation(QWidget):
         self.thread = Transcript(client.provider, client.glyph)
         self.thread.inspectChange.connect(self._show_change)
         self.thread.quoteRequested.connect(self.quote)
-        self.body.addWidget(self._intro())
+        self.body.addWidget(self._intro(general))
         self.body.addWidget(self.thread)
         self.thread.hasContent.connect(lambda: self.body.setCurrentWidget(self.thread))
         center.addWidget(self.body, 1)
@@ -103,6 +109,8 @@ class Conversation(QWidget):
         self.composer.edit.setAccessibleName(f"{client.provider} 메시지")
         if client.provider == "Codex":
             self.composer.edit.setPlaceholderText("Codex에 작업을 요청하세요.  Shift + Enter 줄바꿈")
+        elif general:
+            self.composer.edit.setPlaceholderText("메시지를 입력하세요.  Shift + Enter 줄바꿈")
         self.composer.capabilities = client.caps.get("promptCapabilities") or {}
         self.composer.submitted.connect(self.send)
         self.composer.cancel.connect(self.cancel)
@@ -145,7 +153,7 @@ class Conversation(QWidget):
         self.watchdog.timeout.connect(self._slow_cancel)
         self._sync()
 
-    def _intro(self):
+    def _intro(self, general):
         pane = QScrollArea()
         pane.setWidgetResizable(True)
         content = QWidget()
@@ -155,8 +163,10 @@ class Conversation(QWidget):
         layout.addStretch(3)
         self.intro_mark = symbol(self.client.glyph, 54, "#8fc1ff")
         layout.addWidget(self.intro_mark, 0, middle)
-        layout.addWidget(label("어떤 작업을 시작할까요?", "Title"), 0, middle)
-        self.intro_note = desc = label("파일을 검토하거나 프로젝트의 변경을 요청하세요.", "Caption", True)
+        layout.addWidget(label("무엇이 궁금하세요?" if general else "어떤 작업을 시작할까요?", "Title"), 0, middle)
+        note = ("일반 대화는 전용 폴더를 공유합니다. CLI 권한에 따라 파일 변경과 명령 실행이 가능합니다."
+                if general else "파일을 검토하거나 프로젝트의 변경을 요청하세요.")
+        self.intro_note = desc = label(note, "Caption", True)
         desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(desc)
@@ -164,7 +174,7 @@ class Conversation(QWidget):
         samples = row()
         samples.addStretch()
         self.examples = []
-        for name, title, prompt in examples():
+        for name, title, prompt in examples(general):
             sample = button(title, lambda _, text=prompt: self.populate(text), name)
             self.examples.append((name, sample))
             sample.setToolTip(prompt)
@@ -402,7 +412,7 @@ class Conversation(QWidget):
 
     def _slow_cancel(self):
         if self.cancelling:
-            self.warn("중지 응답이 지연되고 있습니다. 필요하면 상단 메뉴에서 프로젝트 연결을 다시 시작하세요.")
+            self.warn("중지 응답이 지연되고 있습니다. 필요하면 상단 메뉴에서 다시 연결하세요.")
 
     def ask(self, ident, params):
         if self.cancelling or not self.turns or not isinstance(params.get("toolCall"), dict):

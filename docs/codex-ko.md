@@ -1,10 +1,10 @@
-# 01 / MiniBrowser 0.4.1 - ChatGPT와 Codex 열기
+# 01 / MiniBrowser 0.5.0 - ChatGPT와 Codex 열기
 
 | 원하는 작업 | 상단 버튼 | 단축키 |
 |:---:|:---:|:---:|
 | 웹에서 질문·대화 | ChatGPT | `Ctrl+Shift+G` |
 | 내 PC의 프로젝트 분석·수정 | Codex | `Ctrl+Shift+K` |
-| Antigravity CLI로 프로젝트 작업 | [Antigravity](antigravity-ko.md) | `Ctrl+Shift+A` |
+| Antigravity 일반 대화·프로젝트 작업·사용량 확인 | [Antigravity](antigravity-ko.md) | `Ctrl+Shift+A` |
 
 - **ChatGPT** 선택 시 [공식 웹사이트](https://chatgpt.com/) 열기. 이미 열려 있으면 최근에 사용한 ChatGPT 탭으로 이동. 웹 탭의 로그인과 CLI 로그인은 별도 관리.
 - **Codex** 또는 **Antigravity**에서 같은 단축키를 한 번 더 누르면 직전 웹 탭으로 복귀. 다른 작업을 시작하려면 상단에서 원하는 탭 선택. 대화·초안·진행 중인 작업 유지.
