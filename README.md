@@ -1,4 +1,4 @@
-# MiniBrowser 0.5.0
+# MiniBrowser 0.6.0
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
@@ -24,20 +24,22 @@ Select a trusted local folder in **Codex** to connect to the installed [Codex CL
 
 Choose **Antigravity** in the toolbar or press **Ctrl+Shift+A**. Choose **프로젝트 없이 대화** to chat without selecting a project, or **프로젝트 폴더 열기** to work in a trusted local folder. Install the [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) separately and run `agy login` if needed. Web browsing works independently.
 
-- Press **Ctrl+N** on the welcome screen to start a general chat. Inside a project, the same shortcut starts a chat there. Switch between open projects and general chats from the top-left menu.
+- Press **Ctrl+N** on the welcome screen to start a general chat. Inside a project, the same shortcut starts a chat there.
+- Use **프로젝트 추가** or **Ctrl+O** to keep several projects open. The sidebar groups general chats and conversations by project. Click a title to switch, **+** to start a chat in that group, or **Ctrl+Shift+F** to search across groups. Toggle the list with **Ctrl+B**.
+- After a normal exit, MiniBrowser reopens the Antigravity tab if you left it open. It restores your groups, selection, panel settings and unsent text. Select a conversation or **대화 이어가기** to reconnect. The CLI supplies saved messages. Attachments, running tasks and pending approvals are excluded.
 - General chats share a dedicated working folder at `%LOCALAPPDATA%\MiniBrowser\antigravity-chat`. It stays out of recent projects. Normal CLI permissions apply, including file changes and command execution.
 - Choose **사용량 확인** on the welcome screen or from the **…** menu to check [account usage](https://antigravity.google/docs/cli/commands/usage/) with `agy usage --json`. The dialog shows usage, remaining percentages and local reset times when available. The context percentage below the editor measures the current conversation separately.
 - Select any web tab in the same strip or press **Ctrl+Shift+A** again to return to the last web page. Drafts and active requests stay open. A search or address entered from Antigravity opens in a new web tab.
-- Switch projects, search conversations, fork a discussion, monitor background tasks and export messages to Markdown.
+- Fork a discussion, monitor background tasks and export messages to Markdown.
 - Choose the model, thinking level and mode offered by your account. Send additional instructions while a task runs, or stop the turn.
 - Hover over the current mode or a menu item to see its original CLI name and how it handles file edits and approvals.
 - Attach files and clipboard images. Inspect plans and tool output, review individual permission requests, compare proposed changes to disk and edit small text files.
 
-The CLI uses its own permissions, project hooks and signed-in account. Requests and project content may reach the AI service. All chats in one folder share the same files. The tab does not expose a local web server or let ordinary web pages issue CLI requests.
+The CLI uses its own permissions, project hooks and signed-in account. Requests and project content may reach the AI service. All chats in one folder share the same files. The tab does not expose a local web server or let ordinary web pages issue CLI requests. Windows protects the saved workspace, including titles and drafts, for the current user in `%LOCALAPPDATA%\MiniBrowser\antigravity-projects.state`.
 
 [한국어 사용 안내 및 지원 범위](docs/antigravity-ko.md)
 
-![Native tab with an example change and a one-time permission request](docs/antigravity-review.png)
+![General chats and two open projects in the Antigravity sidebar with sample conversations](docs/antigravity-sidebar.png)
 
 ## Using AI services while external access is blocked
 
@@ -51,7 +53,7 @@ On Windows, install both MiniBrowser and [Toggle External Connection 0.4.1 or la
 
 Run **MiniBrowserSetup.exe** and follow the Korean or English wizard. Choose all users or just your Windows account, then select the destination folder. To use the portable package, follow these steps.
 
-1. Extract **MiniBrowser-0.5.0-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.6.0-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe` with `_internal` beside it.
 
 Ordinary tabs use Qt WebEngine. Only one MiniBrowser process can own a profile at a time. Close older versions before starting the portable build.
@@ -123,7 +125,7 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build creates `dist\MiniBrowser-0.5.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
+The same build creates `dist\MiniBrowser-0.6.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
 
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 

@@ -73,7 +73,7 @@ DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 CHATGPT_URL = "https://chatgpt.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -521,6 +521,8 @@ def load_settings(path=SETTINGS_FILE):
         if download_dir:
             settings["download_dir"] = download_dir
         settings["bookmarks"] = clean_bookmarks(loaded.get("bookmarks"))
+        if loaded.get("antigravity_tab") in ("active", "background"):
+            settings["antigravity_tab"] = loaded["antigravity_tab"]
 
     return settings
 
@@ -820,6 +822,22 @@ class MiniBrowser(QMainWindow):
         self.create_menus()
         self.refresh_bookmarks()
         self.create_tab(normalize_url(initial_url or self.home_page))
+        previous = self.settings_data.get("antigravity_tab")
+        if previous:
+            self._open_agent(codex=False, switch=previous == "active" and not initial_url)
+
+    def _remember_antigravity(self, *, closing_tab=False):
+        if self.antigravity_tab is None:
+            return
+        state = "active" if self.tabs.currentWidget() is self.antigravity_tab else "background"
+        if closing_tab:
+            state = None
+        if self.settings_data.get("antigravity_tab") != state:
+            if state:
+                self.settings_data["antigravity_tab"] = state
+            else:
+                self.settings_data.pop("antigravity_tab", None)
+            self.persist_user_settings()
 
     def closeEvent(self, event):
         # Do not tear down either workspace if another one vetoes window closure.
@@ -827,6 +845,7 @@ class MiniBrowser(QMainWindow):
         if not all(panel.can_close() for panel in panels):
             event.ignore()
             return
+        self._remember_antigravity()
         for panel in panels:
             self.shutdown_agent(panel)
         # Close owned child windows so they do not keep the profile lock alive after exit.
@@ -837,6 +856,7 @@ class MiniBrowser(QMainWindow):
     def shutdown_profile(self):
         # Pages must be destroyed before their disk profile is flushed on exit.
         from PyQt6 import sip
+        self._remember_antigravity()
         for panel in self.agent_panels():
             self.shutdown_agent(panel)
         for page in self.findChildren(QWebEnginePage):
@@ -1174,8 +1194,8 @@ class MiniBrowser(QMainWindow):
     def open_codex(self):
         return self._open_agent(codex=True)
 
-    def _open_agent(self, *, codex):
-        # Native panels are created only by explicit UI actions, never by URLs.
+    def _open_agent(self, *, codex, switch=True):
+        # Restoring the panel only shows its saved list. Starting a CLI needs a local action.
         panel = self.codex_tab if codex else self.antigravity_tab
         if panel is None:
             name = "Codex" if codex else "Antigravity"
@@ -1195,8 +1215,9 @@ class MiniBrowser(QMainWindow):
             index = self.tabs.insertTab(self.tabs.currentIndex() + 1, panel, icon, name)
             self.tabs.setTabToolTip(index, name)
             panel.titleChanged.connect(self.agent_title_changed)
-        self.tabs.setCurrentWidget(panel)
-        panel.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        if switch:
+            self.tabs.setCurrentWidget(panel)
+            panel.setFocus(Qt.FocusReason.ShortcutFocusReason)
         return panel
 
     def agent_title_changed(self, title):
@@ -1361,6 +1382,8 @@ class MiniBrowser(QMainWindow):
         widget = self.tabs.widget(index)
         if widget in self.agent_panels():
             if widget.can_close():
+                if widget is self.antigravity_tab:
+                    self._remember_antigravity(closing_tab=True)
                 if widget is self.tabs.currentWidget():
                     previous = self.previous_web_tab()
                     # With just two local panels, let Qt select the remaining one.

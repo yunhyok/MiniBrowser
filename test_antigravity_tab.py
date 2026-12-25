@@ -1,5 +1,6 @@
 """Real Qt widgets with a deterministic ACP peer and throwaway local projects."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +22,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
 
 from agy_composer import attachment
+from agy_state import read_layout
 from antigravity_tab import AntigravityTab
 from test_agy_client import CAPS, CONFIG, make_client
 
@@ -38,12 +40,20 @@ class TabTests(unittest.TestCase):
         self.file.write_bytes("변경 전".encode("cp949"))
         self.state = self.root / "local" / "projects.json"
         self.trust = self.enterContext(patch("antigravity_tab.confirm", return_value=True))
+        self.create_tab()
+        self.addCleanup(self.cleanup_tab)
+
+    def create_tab(self):
         self.tab = AntigravityTab(state_path=self.state, client_factory=make_client)
         self.tab.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         self.tab.resize(1180, 700)
         self.tab.show()
         self.app.processEvents()
-        self.addCleanup(self.cleanup_tab)
+
+    def restart(self):
+        self.assertTrue(self.tab.close())
+        self.cleanup_tab()
+        self.create_tab()
 
     def cleanup_tab(self):
         self.tab.shutdown()
@@ -88,6 +98,300 @@ class TabTests(unittest.TestCase):
         self.tab._forget(str(self.proj))
         self.assertEqual(json.loads(self.state.read_text(encoding="utf-8")), [])
         self.assertTrue(self.file.is_file())
+
+    def click_chat(self, project, index=0):
+        self.app.processEvents()
+        self.assertTrue(project.list.isVisible())
+        point = project.list.visualItemRect(project.list.item(index)).center()
+        QTest.mouseClick(project.list.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        self.app.processEvents()
+        self.assertIs(self.tab.current(), project)
+
+    def test_sidebar_keeps_projects_and_general_chats_live_and_searchable(self):
+        first = self.open()
+        p = self.workspace
+        self.send(first, "회로 검토")
+        other = self.root / "다른 위치" / self.proj.name
+        other.mkdir(parents=True)
+        second = self.open(other, "second")
+        q = self.workspace
+        self.assertTrue(self.tab.sidebar.heading.text().endswith("2"))
+        second.populate("다른 초안")
+        general = self.open(self.tab.chat_dir, "general")
+        g = self.workspace
+        self.assertTrue(all(w.list.isVisible() for w in (p, q, g)))
+        self.assertTrue(self.tab.sidebar.heading.text().endswith("2"))
+        self.assertIs(self.tab.sidebar.groups.itemAt(0).widget(), g.rail)
+        self.assertNotEqual(p.group_name.text(), q.group_name.text())
+        self.assertIn("진행 중", p.list.item(0).text())
+        self.click_chat(p)
+        self.assertIs(p.current(), first)
+        self.assertFalse(g.list.selectedItems())
+        self.click_chat(g)
+        self.assertIs(g.current(), general)
+        p.fold.click()
+        self.assertTrue(p.body.isHidden())
+        self.tab.search()
+        self.tab.sidebar.search.setText("회로")
+        self.assertTrue(q.rail.isHidden())
+        self.assertTrue(self.tab.sidebar.heading.text().endswith("1"))
+        self.assertTrue(p.list.isVisible())
+        QTest.keyClick(self.tab.sidebar.search, Qt.Key.Key_Return)
+        self.assertIs(self.tab.current(), p)
+        self.assertFalse(p.folded)
+        self.assertFalse(self.tab.sidebar.search.text())
+        self.assertTrue(self.tab.sidebar.heading.text().endswith("2"))
+        p.client.wire.reply("session/prompt", {"stopReason": "end_turn"})
+        q.new_btn.click()
+        self.assertIs(self.tab.current(), q)
+        self.assertEqual(len(q.chats), 2)
+        self.assertEqual(second.composer.edit.toPlainText(), "다른 초안")
+        self.assertTrue(all(not w.client.wire.closed for w in (p, q, g)))
+
+    def test_compact_sidebar_returns_to_chat_and_preserves_wide_preference(self):
+        self.open()
+        p = self.workspace
+        self.open(self.tab.chat_dir, "general")
+        self.tab.resize(340, 430)
+        self.app.processEvents()
+        self.assertTrue(self.tab.sidebar.isHidden())
+        self.tab.toggle_left()
+        self.assertTrue(self.tab.pages.isHidden())
+        self.click_chat(p)
+        self.assertTrue(self.tab.pages.isVisible())
+        self.assertTrue(self.tab.sidebar.isHidden())
+        self.tab.resize(1050, 650)
+        self.app.processEvents()
+        self.assertTrue(self.tab.sidebar.isVisible())
+        self.tab.toggle_left()
+        self.restart()
+        self.assertTrue(self.tab.sidebar.isHidden())
+        self.tab.toggle_left()
+        self.assertTrue(self.tab.sidebar.isVisible())
+
+    def test_last_open_project_stays_visible_beyond_recent_limit(self):
+        self.tab.resize(950, 450)
+        for i in range(10):
+            root = self.root / f"project-{i}"
+            root.mkdir()
+            self.open(root, f"session-{i}")
+        self.assertEqual(len(self.tab.recent), 8)
+        self.restart()
+        self.tab.resize(950, 450)
+        QTest.qWait(50)
+        self.assertEqual(len(self.tab.projects), 10)
+        self.assertEqual(self.tab.current().name, "project-9")
+        self.assertTrue(self.tab.sidebar.heading.text().endswith("10"))
+        view = self.tab.sidebar.scroll.viewport()
+        items = self.tab.current().list
+        center = items.visualItemRect(items.item(0)).center()
+        self.assertTrue(view.rect().contains(items.viewport().mapTo(view, center)))
+
+    def test_restore_with_file_panel_open_in_wide_window_shows_composer_in_narrow_window(self):
+        self.open()
+        self.workspace.show_review("files")
+        self.assertTrue(self.workspace.right_pref)
+        self.restart()
+        self.tab.resize(340, 408)
+        self.app.processEvents()
+        p = self.tab.current()
+        p.retry.click()
+        w = p.client.wire
+        w.reply("initialize", CAPS)
+        w.reply("session/new", {"sessionId": "resumed"})
+        self.app.processEvents()
+        self.assertTrue(p.current().composer.edit.isVisible())
+        self.tab.toggle_right()
+        self.assertTrue(p.current().review.isVisible())
+        self.tab.toggle_right()
+        self.assertTrue(p.current().composer.edit.isVisible())
+        self.tab.resize(1180, 700)
+        self.app.processEvents()
+        self.assertFalse(p.right)
+
+    @unittest.skipUnless(os.name == "nt", "Windows user-protected drafts")
+    def test_restart_restores_selected_session_and_drafts_without_starting_or_sending(self):
+        chat = self.open()
+        self.send(chat, "프로젝트 비공개 제목")
+        self.wire.reply("session/prompt", {"stopReason": "end_turn"})
+        chat.populate("이전 질문\n아직 보내지 않음")
+        p = self.workspace
+        p.new_chat()
+        self.wire.reply("session/new", {"sessionId": "unused", "configOptions": CONFIG})
+        p.current().populate("다음 초안")
+        self.click_chat(p, 1)
+        general = self.open(self.tab.chat_dir, "general")
+        general.populate("일반 초안")
+        self.workspace.fold.click()
+        self.tab.activate(p)
+        self.trust.reset_mock()
+        self.restart()
+        self.trust.assert_not_called()
+        self.assertTrue(self.tab.sidebar.isVisible())
+        self.assertEqual(len(self.tab.projects), 2)
+        self.assertTrue(all(p.client is None for p in self.tab.projects))
+        data = self.tab.layout_path.read_bytes()
+        for private in ("프로젝트 비공개 제목", "초안", "보내지 않음"):
+            self.assertNotIn(private.encode(), data)
+        self.assertEqual(self.tab.current().selected.sid, "first")
+        self.assertIn("보내지 않음", self.tab.current().preview.toPlainText())
+        self.restart()
+        p, g = self.tab.projects
+        self.assertIs(self.tab.current(), p)
+        self.assertTrue(g.folded)
+        self.assertTrue(g.body.isHidden())
+        p.retry.click()
+        self.trust.assert_called_once()
+        w = p.client.wire
+        w.reply("initialize", CAPS)
+        self.assertFalse(w.sent("session/new"))
+        self.assertEqual(w.sent("session/load")[0]["params"]["sessionId"], "first")
+        w.reply("session/list", {"sessions": [{"cwd": p.root, "sessionId": "first", "title": "원문"}]})
+        w.update("first", "agent_message_chunk", content={"type": "text", "text": "이전 답변"})
+        w.reply("session/load", {"configOptions": CONFIG})
+        self.assertEqual(p.list.count(), 2)
+        self.assertIn("이전 답변", p.current().thread.export_text())
+        self.assertEqual(p.current().composer.edit.toPlainText(), "이전 질문\n아직 보내지 않음")
+        self.assertIsNone(g.client)
+        self.click_chat(p, 1)
+        w.reply("session/new", {"sessionId": "second", "configOptions": CONFIG})
+        self.assertEqual(p.current().composer.edit.toPlainText(), "다음 초안")
+        self.assertFalse(w.sent("session/prompt"))
+        g.fold.click()
+        self.click_chat(g)
+        g.client.wire.reply("initialize", CAPS)
+        g.client.wire.reply("session/new", {"sessionId": "resumed", "configOptions": CONFIG})
+        self.assertEqual(g.current().composer.edit.toPlainText(), "일반 초안")
+        self.assertFalse(g.client.wire.sent("session/prompt"))
+
+    def test_replaced_project_cannot_be_reactivated_or_block_other_chats(self):
+        self.open()
+        self.open(self.tab.chat_dir, "general")
+        self.restart()
+        p, g = self.tab.projects
+        self.proj.rename(self.root / "original")
+        self.proj.mkdir()
+        with patch("antigravity_tab.QMessageBox.warning") as warning:
+            self.click_chat(p)
+        warning.assert_called_once()
+        self.assertIsNone(p.client)
+        self.tab.close_project()
+        self.assertIs(self.tab.current(), g)
+        g.retry.click()
+        self.assertIsNotNone(g.client)
+        self.restart()
+        self.assertEqual(len(self.tab.projects), 1)
+        self.assertTrue(self.tab.current().general)
+
+    def test_restart_never_replays_attachment_approval_or_running_request(self):
+        chat = self.open()
+        self.send(chat)
+        self.wire.ask("first", "pending-test")
+        chat.add_file(self.file)
+        self.assertTrue(chat.pending and chat.composer.files)
+        with patch("agy_workspace.confirm", return_value=False) as close:
+            self.assertFalse(self.tab.close())
+            message = close.call_args.args[2]
+            self.assertIn("진행 중인 작업", message)
+            self.assertIn("첨부", message)
+        self.assertFalse(self.tab.layout_path.exists())
+        with patch("agy_workspace.confirm", return_value=True):
+            self.restart()
+        p = self.tab.current()
+        self.assertIsNone(p.client)
+        p.retry.click()
+        w = p.client.wire
+        w.reply("initialize", CAPS)
+        w.reply("session/load", {"configOptions": CONFIG})
+        self.assertFalse(w.sent("session/prompt"))
+        self.assertFalse(w.answers("pending-test"))
+        self.assertFalse(p.current().pending or p.current().turns or p.current().composer.files)
+
+    def test_unverified_saved_session_never_loads_into_a_different_folder(self):
+        chat = self.open()
+        self.send(chat)
+        self.wire.reply("session/prompt", {"stopReason": "end_turn"})
+        self.tab.sessions.file.write_text(json.dumps({"first": str(self.root)}), encoding="utf8")
+        self.restart()
+        p = self.tab.current()
+        p.retry.click()
+        w = p.client.wire
+        w.reply("initialize", CAPS)
+        self.assertFalse(w.sent("session/load"))
+        self.assertTrue(p.retry.isVisible())
+        p.retry.click()
+        self.assertEqual(len(w.sent("session/new")), 1)
+        self.assertFalse(w.sent("session/prompt"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows user-protected drafts")
+    def test_missing_owner_recovers_draft_alongside_live_chat_after_connection_failure(self):
+        chat = self.open()
+        self.send(chat)
+        self.wire.reply("session/prompt", {"stopReason": "end_turn"})
+        chat.populate("복사할 초안")
+        self.tab.sessions.file.unlink()
+        self.restart()
+        p = self.tab.current()
+        p.retry.click()
+        p.client.wire.failed.emit("연결 오류")
+        self.assertTrue(p.preview.isVisible())
+        self.assertEqual(p.preview.toPlainText(), "복사할 초안")
+        p.retry.click()
+        w = p.client.wire
+        w.reply("initialize", CAPS)
+        self.assertFalse(w.sent("session/load"))
+        p.new_btn.click()
+        w.reply("session/new", {"sessionId": "other"})
+        live = p.current()
+        live.populate("새 초안")
+        self.click_chat(p, 1)
+        self.assertTrue(p.preview.isVisible())
+        p.retry.click()
+        w.reply("session/new", {"sessionId": "copy"})
+        self.assertIn("연결됨", self.tab.sidebar.status.full)
+        self.assertEqual(p.current().composer.edit.toPlainText(), "복사할 초안")
+        self.assertEqual(live.composer.edit.toPlainText(), "새 초안")
+        self.assertFalse(w.sent("session/load"))
+        self.assertFalse(w.sent("session/prompt"))
+
+    def test_forgetting_recent_folder_keeps_its_open_chat_and_invalid_save_keeps_previous_layout(self):
+        chat = self.open()
+        self.send(chat)
+        self.wire.reply("session/prompt", {"stopReason": "end_turn"})
+        self.restart()
+        self.tab.activate(None)
+        self.tab._forget(str(self.proj))
+        self.assertFalse(self.tab.recent)
+        p = self.tab.projects[0]
+        self.click_chat(p)
+        w = p.client.wire
+        w.reply("initialize", CAPS)
+        self.assertEqual(w.sent("session/load")[0]["params"]["sessionId"], "first")
+        w.reply("session/load", {})
+        previous = self.tab.layout_path.read_bytes()
+        p.current().sid = "s" * 257
+        with patch("antigravity_tab.confirm", return_value=False) as warning:
+            self.assertFalse(self.tab.close())
+            warning.assert_called_once()
+        self.assertEqual(self.tab.layout_path.read_bytes(), previous)
+
+    def test_unreadable_state_and_save_failure_are_visible_and_preserve_previous_file(self):
+        file = self.tab.layout_path
+        file.parent.mkdir()
+        file.write_bytes(b"broken")
+        self.restart()
+        self.assertIsNone(read_layout(file))
+        self.assertTrue(self.tab.save_note.isVisible())
+        self.assertFalse(self.tab.projects)
+        self.open()
+        with patch("agy_state.write_file", return_value=False), patch("antigravity_tab.confirm", return_value=False):
+            self.assertFalse(self.tab.close())
+        self.assertEqual(file.read_bytes(), b"broken")
+        self.assertFalse(self.tab.closed)
+        self.restart()
+        self.assertIsNotNone(self.tab.current())
+        backups = list(file.parent.glob("*.state.*.bak"))
+        self.assertEqual([p.read_bytes() for p in backups], [b"broken"])
 
     def test_general_chat_uses_its_own_folder_and_preserves_drafts_across_switches(self):
         self.assertFalse(self.tab.chat_dir.exists())

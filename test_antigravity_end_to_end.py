@@ -68,6 +68,49 @@ class BrowserAcpIntegration(unittest.TestCase):
             QTest.qWait(20)
         self.assertTrue(predicate())
 
+    def test_relaunch_restores_native_tab_but_never_launches_cli_or_overrides_open_url(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        settings = folder / "settings.json"
+        load, save = mb.load_settings, mb.save_settings
+        save({"home_page": "about:blank", "download_dir": str(folder)}, settings)
+        self.enterContext(patch.multiple(
+            mb, PROFILE_DIR=str(folder / "profile"), CACHE_DIR=str(folder / "cache"),
+            load_settings=lambda: load(settings), save_settings=lambda data: save(data, settings),
+        ))
+        self.enterContext(patch("antigravity_tab.project_file", return_value=folder / "folders.json"))
+        self.enterContext(patch("antigravity_tab.confirm", return_value=True))
+        for launch in range(5):
+            with patch("agy_client.AcpClient.start") as start:
+                win = mb.MiniBrowser("about:blank" if launch == 2 else None)
+                win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+                win.show()
+                self.app.processEvents()
+            try:
+                start.assert_not_called()
+                if launch == 0:
+                    self.assertIsNone(win.antigravity_tab)
+                    tab = win.open_antigravity()
+                    tab.client_factory = make_client
+                    tab.open_project(folder)
+                    tab.open_general_chat()
+                elif launch == 4:
+                    self.assertIsNone(win.antigravity_tab)
+                    self.assertIsNotNone(win.current_browser())
+                else:
+                    tab = win.antigravity_tab
+                    self.assertEqual(len(tab.projects), 2)
+                    self.assertTrue(tab.current().general)
+                    self.assertTrue(all(p.client is None for p in tab.projects))
+                    self.assertEqual(win.tabs.currentWidget() is tab, launch == 1)
+                    if launch == 3:
+                        win.close_tab(win.tabs.indexOf(tab))
+            finally:
+                win.close()
+                win.shutdown_profile()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                sip.delete(win)
+                self.app.processEvents()
+
     def test_delayed_project_and_chat_do_not_capture_address_bar_input(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
         self.enterContext(patch.multiple(

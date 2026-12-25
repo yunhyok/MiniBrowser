@@ -52,6 +52,9 @@ QToolButton#Selector {background:#22252a; border:1px solid #434954; padding:4px 
 QToolButton#Selector:hover {background:#383e47; border-color:#657184;}
 QToolButton#Selector:checked {background:#2c405a;}
 QToolButton#Project {font-weight:600;padding:4px 8px;}
+QToolButton#Group {font-weight:600;text-align:left;padding:4px 3px;}
+QToolButton#Group:checked {color:#a9d1ff;background:#263447;}
+QToolButton#Group:focus {border-color:#8fc1ff;}
 QLineEdit {background:#1d2025;border:1px solid #424650;border-radius:6px;padding:6px 9px;color:#eceef1;}
 QTextEdit, QTextBrowser, QPlainTextEdit {background:#15181d;color:#eceef1;border:1px solid #40454c;selection-background-color:#345d8c;}
 QTextEdit#Draft, QTextBrowser#Message {background:transparent;border:0;padding:0;}
@@ -158,8 +161,9 @@ def label(text, role="", wrap=False):
 
 
 class ElideLabel(QLabel):
-    def __init__(self, text="", role=""):
+    def __init__(self, text="", role="", mode=Qt.TextElideMode.ElideRight):
         super().__init__()
+        self.mode = mode
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setObjectName(role)
@@ -170,7 +174,7 @@ class ElideLabel(QLabel):
         self._elide()
 
     def _elide(self):
-        text = self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, max(1, self.width()))
+        text = self.fontMetrics().elidedText(self.full, self.mode, max(1, self.width()))
         super().setText(text)
         self.setToolTip(self.full if text != self.full and "<" not in self.full else "")
 

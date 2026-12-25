@@ -41,7 +41,8 @@ class SettingsTests(unittest.TestCase):
     def test_invalid_types_and_encoding_use_defaults(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "settings.json")
-            for content in (b'{"home_page": null, "download_dir": 42}', b'\xff\xfeBAD'):
+            for content in (b'{"home_page": null, "download_dir": 42}', b'\xff\xfeBAD',
+                            b'{"antigravity_tab": true}', b'{"antigravity_tab": "file:///project"}'):
                 with open(path, "wb") as handle:
                     handle.write(content)
                 self.assertEqual(mini_browser.load_settings(path), mini_browser.default_settings())

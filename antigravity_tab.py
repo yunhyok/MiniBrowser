@@ -2,8 +2,9 @@
 import json
 import os
 from pathlib import Path
+from time import time_ns
 
-from PyQt6.QtCore import QIODevice, QSaveFile, Qt, pyqtSignal
+from PyQt6.QtCore import QFile, Qt, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -13,6 +14,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QScrollArea,
     QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QToolButton,
     QWidget,
@@ -20,6 +22,8 @@ from PyQt6.QtWidgets import (
 
 from agy_client import AcpClient, same_folder
 from agy_files import checked_path
+from agy_sidebar import ProjectSidebar
+from agy_state import read_layout, save_layout, write_file
 from agy_transport import find_agy
 from agy_usage import UsageDialog
 from agy_widgets import (
@@ -56,17 +60,13 @@ def load_paths(file):
 
 def save_paths(file, roots):
     try:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        out = QSaveFile(str(file))
-        data = json.dumps(roots, ensure_ascii=False).encode("utf-8")
-        return (out.open(QIODevice.OpenModeFlag.WriteOnly)
-                and out.write(data) == len(data) and out.commit())
-    except (OSError, UnicodeError):
+        return write_file(file, json.dumps(roots, ensure_ascii=False).encode("utf-8"))
+    except UnicodeError:
         return False
 
 
 class SessionIndex:
-    """Only IDs associated with deliberately opened folders. Titles stay in the CLI."""
+    """Index IDs by deliberately opened folder without exposing titles or drafts."""
 
     def __init__(self, file):
         self.file = file
@@ -138,11 +138,28 @@ class AntigravityTab(QWidget):
         layout.addWidget(self._header())
         self.pages = QStackedWidget()
         self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        layout.addWidget(self.pages, 1)
+        self.sidebar = None
+        self.left_pref = None
+        self.overlay = False
+        self.left = False
+        if self.chat_dir:
+            self.layout_path = self.state_path.with_suffix(".state")
+            self.sidebar = ProjectSidebar(self)
+            self.split = QSplitter(Qt.Orientation.Horizontal)
+            self.split.setHandleWidth(2)
+            self.split.setChildrenCollapsible(False)
+            self.split.addWidget(self.sidebar)
+            self.split.addWidget(self.pages)
+            self.split.setStretchFactor(1, 1)
+            layout.addWidget(self.split, 1)
+        else:
+            layout.addWidget(self.pages, 1)
         self.home = self._welcome()
         self.pages.addWidget(self.home)
         self.setFocusProxy(self.start_btn)
         self._render_recent()
+        if self.sidebar:
+            self._restore_layout()
         self._sync()
         self._key("Ctrl+O", self.choose_project)
         self._key("Ctrl+N", self.new_chat)
@@ -150,6 +167,59 @@ class AntigravityTab(QWidget):
         self._key("Ctrl+Alt+B", self.toggle_right)
         self._key("Ctrl+Shift+F", self.search)
         self._key("Ctrl+Shift+S", self.export)
+
+    def _restore_layout(self):
+        state = read_layout(self.layout_path)
+        self.has_layout = bool(state)
+        self.unreadable_layout = state is None
+        if state is None:
+            self.save_note.setText("이전 상태를 읽을 수 없습니다. 폴더를 다시 열면 기존 상태 파일을 별도로 보관합니다.")
+            self.save_note.show()
+            state = {}
+        width = state.get("width")
+        self.rail_width = max(212, min(396, width)) if type(width) is int else 266
+        self.split.setSizes([self.rail_width, 900])
+        self.split.splitterMoved.connect(self._remember_width)
+        if type(state.get("left")) is bool:
+            self.left_pref = state["left"]
+        active = None
+        for group in state.get("groups", []):
+            project = self._add_workspace(group["root"], restored=group)
+            if same_folder(state.get("active"), project.root):
+                active = project
+        if self.projects:
+            self.activate(active)
+
+    def _remember_width(self):
+        if self.left and self.width() >= 690:
+            self.rail_width = self.sidebar.width()
+
+    def _save_layout(self):
+        if not self.sidebar or not self.projects and not self.has_layout:
+            return True
+        if self.unreadable_layout:
+            if not QFile.copy(str(self.layout_path), f"{self.layout_path}.{time_ns()}.bak"):
+                return False
+            self.unreadable_layout = False
+        project = self.current()
+        saved = save_layout(self.layout_path, {
+            "version": 1, "active": project.root if project else None,
+            "width": self.rail_width, "left": self.left_pref,
+            "groups": [p.snapshot() for p in self.projects],
+        })
+        self.has_layout |= saved
+        return saved
+
+    def _add_workspace(self, root, identity=None, restored=None):
+        project = Workspace(root, self.sessions, self.client_factory, identity,
+                            general=Path(root) == self.chat_dir, navigator=self if self.sidebar else None,
+                            restored=restored)
+        project.changed.connect(self._sync)
+        self.projects.append(project)
+        self.pages.addWidget(project)
+        if self.sidebar:
+            self.sidebar.add(project)
+        return project
 
     def _key(self, binding, callback):
         key = QShortcut(QKeySequence(binding), self)
@@ -260,7 +330,8 @@ class AntigravityTab(QWidget):
 
     def _forget(self, root):
         self.recent = [p for p in self.recent if not same_folder(p, root)]
-        self.sessions.forget(root)
+        if not self.sidebar or not any(same_folder(p.root, root) for p in self.projects):
+            self.sessions.forget(root)
         self.save_note.setVisible(not save_paths(self.state_path, self.recent) or not self.sessions.persisted)
         self._render_recent()
 
@@ -279,22 +350,33 @@ class AntigravityTab(QWidget):
         if self.chat_dir:
             self.open_project(self.chat_dir)
 
-    def open_project(self, path):
+    def open_project(self, path, *, saved=None, new=False):
         if self.closed:
             return
         folder = Path(path)
         root = str(folder)
         general = folder == self.chat_dir
-        for existing in self.projects:
-            if same_folder(existing.root, root):
-                self.activate(existing)
-                return
+        existing = next((p for p in self.projects if same_folder(p.root, root)), None)
+        if existing:
+            if new or saved:
+                existing.folded = False
+            if saved and not existing.client:
+                existing.show_saved(saved)
+            self.activate(existing)
+        if existing and existing.client:
+            if saved:
+                existing.resume(saved)
+            elif new:
+                existing.new_chat()
+            return
         try:
-            if general:
+            if general and not existing:
                 # ACP needs an absolute cwd. Keep it separate from the browser profile and user projects.
                 checked_path(folder.parent.parent, folder, directory=True, allow_missing=True)
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             identity = checked_path(folder, folder, directory=True)
+            if existing and existing.previous_identity != [identity.st_dev, identity.st_ino]:
+                raise ValueError("이전과 다른 폴더입니다. 저장한 초안을 확인한 후 이 항목을 닫고 폴더를 다시 선택하세요.")
             needs_trust = not general or any(folder.iterdir())
         except (OSError, ValueError) as exc:
             reason = str(exc) if isinstance(exc, ValueError) else "폴더 위치와 접근 권한을 확인하세요."
@@ -308,14 +390,15 @@ class AntigravityTab(QWidget):
             "일반 대화 열기" if general else "프로젝트 열기",
         ):
             return
-        project = Workspace(root, self.sessions, self.client_factory, identity, general=general)
-        project.changed.connect(self._sync)
-        self.projects.append(project)
-        self.pages.addWidget(project)
+        project = existing or self._add_workspace(root, identity)
+        project.identity = identity
+        if new:
+            project.selected = None
         if not general:
             self.recent = [root] + [p for p in self.recent if not same_folder(p, root)][:7]
             self.save_note.setVisible(not save_paths(self.state_path, self.recent))
-        self.activate(project)
+        if not existing:
+            self.activate(project)
         project.start()
 
     def activate(self, project, chat=None):
@@ -324,12 +407,19 @@ class AntigravityTab(QWidget):
             self.pages.setCurrentWidget(self.home)
             self.setFocusProxy(self.start_btn)
         elif project in self.projects:
+            project.review_overlay = False
             self.pages.setCurrentWidget(project)
             if chat:
                 project.activate(chat)
-                if chat.pending and chat.width() < 670:
-                    project.show_review("")
+            if not self.sidebar and project.current() and (chat or project.current().pending) and project.width() < 670:
+                project.show_review("")
             self.setFocusProxy(project)
+        if self.sidebar:
+            self.overlay = False
+            if project and chat:
+                project.folded = False
+            self.sidebar.select(project)
+            self._arrange()
         self._sync()
         self.setFocus()
 
@@ -343,12 +433,14 @@ class AntigravityTab(QWidget):
         active = project is not None
         chat = project.current() if project else None
         self.header.setVisible(bool(self.projects))
-        self.toggle_history.setVisible(active)
+        self.toggle_history.setVisible(active or bool(self.sidebar))
         self.create.setVisible(active)
         self.review.setVisible(active)
-        self.create.setEnabled(bool(project and project.client and project.client.connected))
+        self.create.setEnabled(bool(project and (not project.client or project.client.connected)))
         self.review.setEnabled(bool(chat))
-        self.toggle_history.setChecked(bool(project and project.left))
+        self.toggle_history.setChecked(self.left if self.sidebar else bool(project and project.left))
+        if self.sidebar:
+            self.sidebar.status.setText(project.connection.full if project else "")
         self.review.setChecked(bool(project and project.right))
         name = project.name if project else "프로젝트"
         compact = self.width() < 400
@@ -360,7 +452,7 @@ class AntigravityTab(QWidget):
         self.folders.setText(name.replace("&", "&&") + "  ▾")
         self.folders.setIcon(icon("chat" if project and project.general else "folder"))
         self.folders.setToolTip(project.root if project else "프로젝트 전환")
-        self.title.setText(chat.title if chat else "")
+        self.title.setText(chat.title if chat else project.selected.title if project and project.selected else "")
         chats = self.all_chats()
         waiting = sum(len(c.pending) for c in chats)
         working = sum(bool(c.turns) for c in chats)
@@ -376,26 +468,63 @@ class AntigravityTab(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if self.sidebar:
+            self._arrange()
         self._sync()
 
-    def toggle_left(self):
+    def _arrange(self):
+        narrow = self.width() < 690
+        self.left = bool(self.projects) and (self.overlay if narrow else self.left_pref is not False)
+        self.sidebar.setMaximumWidth(16777215 if narrow else min(396, max(212, self.width() - 410)))
+        self.sidebar.setVisible(self.left)
+        self.pages.setVisible(not (self.left and narrow))
+        if self.left and not narrow:
+            self.split.setSizes([self.rail_width, max(410, self.width() - self.rail_width - 2)])
         if project := self.current():
+            project._arrange()
+
+    def show_sidebar(self, visible):
+        if self.width() < 690:
+            self.overlay = visible
+        else:
+            self.left_pref = visible
+        if visible and self.width() < 960 and self.current():
+            self.current().right_pref = False
+        self._arrange()
+        self._sync()
+        if self.left:
+            self.sidebar.search.setFocus()
+            self.sidebar._reveal_selection()
+        else:
+            self.setFocus()
+
+    def toggle_left(self):
+        if self.sidebar:
+            self.show_sidebar(not self.left)
+        elif project := self.current():
             project.show_history(not project.left)
 
     def toggle_right(self):
         if (project := self.current()) and project.current():
+            if self.sidebar and self.width() < 960:
+                self.show_sidebar(False)
             project.show_review("" if project.right else "current")
 
     def new_chat(self):
         if not self.current():
             if not self.chat_dir:
                 return self.choose_project()
-            self.open_general_chat()
-        if project := self.current():
+            self.open_project(self.chat_dir, new=True)
+        elif self.sidebar:
+            self.open_project(self.current().root, new=True)
+        elif project := self.current():
             project.new_chat()
 
     def search(self):
-        if project := self.current():
+        if self.sidebar and self.projects:
+            self.show_sidebar(True)
+            self.sidebar.search.selectAll()
+        elif project := self.current():
             project.show_history(True)
             project.search.selectAll()
 
@@ -415,7 +544,7 @@ class AntigravityTab(QWidget):
             if project.general:
                 continue
             text = menu.fontMetrics().elidedText(project.root, Qt.TextElideMode.ElideMiddle, 430)
-            action = menu_action(menu, text, lambda p=project: self.activate(p), "folder")
+            action = menu_action(menu, text, lambda p=project: self.open_project(p.root), "folder")
             action.setCheckable(True)
             action.setChecked(project is self.current())
         if project := self.current():
@@ -456,7 +585,7 @@ class AntigravityTab(QWidget):
             menu.addSeparator()
         if project:
             menu_action(menu, "일반 대화 다시 연결" if project.general else "프로젝트 다시 연결",
-                        project.reconnect, "refresh", not project.client.starting)
+                        project.reconnect, "refresh", not project.client or not project.client.starting)
             menu_action(menu, project.close_label, self.close_project, "x")
         menu_action(menu, "연결 방법 및 단축키", self.help, "tools")
 
@@ -488,6 +617,10 @@ class AntigravityTab(QWidget):
              "연결이 끊기면 오른쪽 위 메뉴에서 다시 연결하세요.")),
             ("프로젝트 없이 대화", ("시작 화면이나 왼쪽 위 폴더 메뉴에서 여세요. 일반 대화는 아래 폴더의 파일을 공유하며 "
              f"기존 CLI 권한 규칙이 적용됩니다.\n{self.chat_dir}")),
+            ("프로젝트와 대화 전환", ("왼쪽에서 프로젝트 추가를 누르면 여러 폴더를 함께 열 수 있습니다. "
+             "일반 대화나 프로젝트 아래에서 제목을 선택하세요. ＋로 새 대화를 열고 Ctrl+B로 목록을 표시합니다.")),
+            ("재시작 후 이어가기", ("탭을 열어 둔 채 종료하면 프로젝트와 선택한 대화, 텍스트 초안이 복원됩니다. "
+             "대화를 선택해 CLI에 다시 연결하세요. 첨부는 다시 추가해야 하며 작업과 승인은 자동 재개되지 않습니다.")),
             ("사용량 확인", ("시작 화면이나 오른쪽 위 … 메뉴에서 모델 그룹별 남은 한도를 확인하세요. "
              "입력란 아래의 문맥 비율은 현재 대화가 차지하는 토큰 비율입니다.")),
             ("로컬 프로젝트와 권한", ("CLI가 파일을 읽고 수정하며 명령을 실행합니다. 각 작업에는 기존 CLI 권한 규칙이 적용됩니다. "
@@ -529,20 +662,30 @@ class AntigravityTab(QWidget):
 
     def close_project(self):
         project = self.current()
-        if not project or not allow_close(self, project.chats):
+        if not project or not allow_close(self, project.chats, extra_drafts=sum(bool(e.draft) for e in project.saved)):
             return
         project.shutdown()
         self.projects.remove(project)
+        if self.sidebar:
+            self.sidebar.remove(project)
         self.pages.removeWidget(project)
         project.deleteLater()
         self.activate(self.projects[-1] if self.projects else None)
 
     def can_close(self):
-        return self.closed or allow_close(self, self.all_chats())
+        if self.closed:
+            return True
+        if not allow_close(self, self.all_chats(), saved=bool(self.sidebar and os.name == "nt")):
+            return False
+        if not self._save_layout():
+            return confirm(self, "상태 저장 실패", "프로젝트와 초안을 저장하지 못했습니다. 닫으면 진행 중인 작업이 중단되고 "
+                           "저장하지 못한 초안이 사라집니다.", "저장하지 않고 닫기")
+        return True
 
     def shutdown(self):
         if self.closed:
             return
+        self._save_layout()
         self.closed = True
         if self.usage_dialog:
             self.usage_dialog.close()

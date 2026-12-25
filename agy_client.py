@@ -274,7 +274,7 @@ class AcpClient(RpcClient):
     def _init(self):
         self.request("initialize", {
             "protocolVersion": 1, "clientCapabilities": {},
-            "clientInfo": {"name": "MiniBrowser", "version": "0.5.0"},
+            "clientInfo": {"name": "MiniBrowser", "version": "0.6.0"},
         }, self._initialized, self._fail)
 
     def _initialized(self, data):
