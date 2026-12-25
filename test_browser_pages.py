@@ -59,18 +59,18 @@ class Pages(BaseHTTPRequestHandler):
             self.end_headers()
             return
         download = path.endswith(".zip")
-        slow = path in ("/slow.zip", "/stalled")
+        # Unfinished for five seconds, or for a moment, unless the browser stops it first.
+        chunks = 100 if path in ("/slow.zip", "/stalled") else 8 if path == "/only.zip" else 0
         self.send_response(200)
         self.send_header("Content-Type", "application/zip" if download else "text/html; charset=utf-8")
         if download:
             self.send_header("Content-Disposition", f'attachment; filename="{path[1:]}"')
-        if slow:
-            self.send_header("Content-Length", str(100 * 4096))
+        if chunks:
+            self.send_header("Content-Length", str(chunks * 4096))
         self.end_headers()
         try:
-            if slow:
-                # Unfinished for five seconds, unless the browser stops it first.
-                for _ in range(100):
+            if chunks:
+                for _ in range(chunks):
                     self.wfile.write(b" " * 4096)
                     self.wfile.flush()
                     time.sleep(0.05)
@@ -298,8 +298,11 @@ class PageTests(PageFixture):
             ))
 
         self.until(wheel, lambda: view.zoomFactor() > 1.05)
-        QTest.qWait(500)  # a second turn of the wheel may still be on its way
-        chosen = view.zoomFactor()
+        # Further turns of the wheel may still be on their way. Go on once the level has stayed for a while.
+        chosen = None
+        while chosen != view.zoomFactor():
+            chosen = view.zoomFactor()
+            QTest.qWait(500)
         self.assertEqual(win.statusBar().currentMessage(), f"Zoom {round(chosen * 100)}%")
         # Another site gets another renderer, where Qt applies the factor that it remembers.
         win.statusBar().clearMessage()
@@ -474,7 +477,9 @@ class PageTests(PageFixture):
         win.close_tab(win.tabs.indexOf(view))
         self.assertEqual(win.tabs.count(), 1)
         self.loaded(only, "Text")
-        self.assertTrue((self.folder / "only.zip").exists())
+        # The download goes on after its tab has moved to the home page, and ends later than that page loads.
+        self.wait_for(lambda: (self.folder / "only.zip").exists() and not win.active_downloads)
+        self.assertEqual((self.folder / "only.zip").stat().st_size, 8 * 4096)
         self.assertEqual(win.tabs.count(), 1)
 
     def test_only_tab_never_repeats_a_download_that_the_home_page_starts(self):
