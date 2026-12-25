@@ -40,11 +40,19 @@ class ReleaseFiles(unittest.TestCase):
 
     def test_build_scripts_and_release_workflow_read_the_version_from_one_place(self):
         self.assertEqual(len(re.findall(r'^APP_VERSION = "[^"]+"$', text("app_version.py"), re.MULTILINE)), 1)
-        for parts in (("build_installer.ps1",), ("tools", "verify_installer.ps1"),
+        for parts in (("build_installer.ps1",), ("tools", "verify_installer.ps1"), ("scripts", "test-packaged-start.ps1"),
                       (".github", "workflows", "installer-release.yml")):
             source = text(*parts)
             self.assertIn("app_version.py", source, parts)
             self.assertNotRegex(source, r"MiniBrowser-\d|v\d+\.\d+\.\d+", parts)
+
+    def test_release_workflow_starts_the_packaged_program_before_it_publishes(self):
+        workflow = text(".github", "workflows", "installer-release.yml")
+        steps = re.findall(r"^      - name: (.+)$", workflow, re.MULTILINE)
+        order = [steps.index(name) for name in ("Build installer", "Start the packaged program", "Publish new release")]
+        self.assertEqual(order, sorted(order), steps)
+        self.assertIn("run: ./scripts/test-packaged-start.ps1 -App dist/MiniBrowser/MiniBrowser.exe\n", workflow)
+        self.assertTrue(ROOT.joinpath("scripts", "test-packaged-start.ps1").is_file())
 
 
 if __name__ == "__main__":

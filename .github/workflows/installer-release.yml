@@ -66,6 +66,9 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: ./build_installer.ps1 -Python (Get-Command python).Source -ISCC (Get-Command iscc).Source
+      - name: Start the packaged program
+        shell: pwsh
+        run: ./scripts/test-packaged-start.ps1 -App dist/MiniBrowser/MiniBrowser.exe
       - name: Verify custom destination and reinstall
         shell: pwsh
         run: ./scripts/test-installer-path.ps1 -Installer dist/MiniBrowserSetup.exe
