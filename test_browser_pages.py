@@ -25,7 +25,7 @@ MARKUP = "<img src='file:///C:/probe.png'>Q&A <b>report</b>"
 PAGES = {
     "/text": "<title>Text</title><p>alpha beta alpha gamma ALPHA</p>",
     "/other": "<title>Other</title><p>second page</p>",
-    "/keys": "<title>keys</title>keys<script>addEventListener('keydown', e => { document.title = 'key ' + e.key })</script>",
+    "/keys": "<title>keys</title>keys alpha<script>addEventListener('keydown', e => { document.title = 'key ' + e.key })</script>",
     "/markup": f"<title>{html.escape(MARKUP)}</title>",
     "/full": (
         "<title>full</title><button style='position:fixed;left:0;top:0;width:100%;height:100%' "
@@ -180,6 +180,28 @@ class PageTests(PageFixture):
         win, view = self.win, self.go("/keys", "keys")
         self.assertFalse(win.stop_action.isEnabled())
         self.until(lambda: self.press(view, Qt.Key.Key_Escape), lambda: view.title() == "key Escape")
+
+        # An open find bar is the window's to close first, wherever the focus is. The next Esc is the page's again.
+        view.page().runJavaScript("document.title = 'keys'")
+        self.wait_for(lambda: view.title() == "keys")
+        win.find_action.trigger()
+        win.find_edit.setText("alpha")
+        self.wait_for(lambda: win.find_count.text() == "1 / 1")
+        view.setFocus()
+        self.assertTrue(win.stop_action.isEnabled())
+        self.press(view, Qt.Key.Key_Escape)
+        self.assertTrue(win.find_bar.isHidden())
+        self.assertFalse(win.stop_action.isEnabled())
+        self.assertIn(win.focusWidget(), (view, view.focusProxy()))
+        QTest.qWait(300)
+        self.assertEqual(view.title(), "keys")
+        self.until(lambda: self.press(view, Qt.Key.Key_Escape), lambda: view.title() == "key Escape")
+        # From the address field, the bar closes and the field keeps the focus.
+        win.find_action.trigger()
+        win.url_bar.setFocus()
+        QTest.keyClick(win.url_bar, Qt.Key.Key_Escape)
+        self.assertTrue(win.find_bar.isHidden())
+        self.assertIs(win.focusWidget(), win.url_bar)
 
         view.setUrl(mb.QUrl(self.address("/stalled")))
         self.wait_for(lambda: win.stop_action.isEnabled())

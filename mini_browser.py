@@ -689,21 +689,12 @@ class UrlLineEdit(QLineEdit):
 
 
 class FindEdit(QLineEdit):
-    """The find field keeps Enter and Esc for itself, ahead of the window shortcuts."""
+    """Enter goes to the next match and Shift+Enter to the previous one."""
 
     step = pyqtSignal(bool)
-    dismissed = pyqtSignal()
-
-    def event(self, event):
-        if event.type() == QEvent.Type.ShortcutOverride and event.key() == Qt.Key.Key_Escape:
-            event.accept()
-            return True
-        return super().event(event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
-            self.dismissed.emit()
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.step.emit(bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
         else:
             super().keyPressEvent(event)
@@ -1155,7 +1146,7 @@ class MiniBrowser(QMainWindow):
         self.focus_url_action.triggered.connect(self.focus_url_bar)
         self.addAction(self.focus_url_action)
 
-        # Esc belongs to the page. This action is enabled only while it has something to stop.
+        # Esc belongs to the page. This action is enabled only while the window has something to close or stop.
         self.stop_action = QAction("Stop Loading", self)
         self.stop_action.setShortcut(QKeySequence("Escape"))
         self.stop_action.triggered.connect(self.handle_escape)
@@ -1531,7 +1522,7 @@ class MiniBrowser(QMainWindow):
             return
         self._active_tab = widget
         # A search and a fullscreen video belong to the tab that was left.
-        searching = self.find_edit.hasFocus()
+        searching = self.focusWidget() is self.find_edit
         self.hide_find_bar(focus=False)
         if self.fullscreen_view is not None:
             self.leave_fullscreen()
@@ -1567,8 +1558,7 @@ class MiniBrowser(QMainWindow):
         for action in (self.page_source_action, self.set_current_home_action, self.reload_action, *self.web_view_actions):
             action.setEnabled(browser is not None)
         loading = browser is not None and bool(browser.property("is_loading"))
-        # While idle, Esc must reach the page: dialogs, editors and players close with it.
-        self.stop_action.setEnabled(loading or self.fullscreen_view is not None)
+        self.sync_escape_action()
         self.reload_action.setIcon(self.stop_icon if loading else self.reload_icon)
         self.reload_action.setText("Stop" if loading else "Reload")
         self.reload_action.setToolTip("Stop loading (Esc)" if loading else "Reload page (F5, Ctrl+R)")
@@ -1606,7 +1596,7 @@ class MiniBrowser(QMainWindow):
         browser.setProperty("is_loading", True)
         if browser is self.tabs.currentWidget():
             # The matches belong to the page that is being replaced.
-            self.hide_find_bar(focus=self.find_edit.hasFocus())
+            self.hide_find_bar()
             self.progress_bar.setValue(0)
             self.progress_bar.setVisible(self.fullscreen_view is None)
             self.update_navigation_actions()
@@ -1680,7 +1670,6 @@ class MiniBrowser(QMainWindow):
         self.find_edit.setMaximumWidth(320)
         self.find_edit.textChanged.connect(lambda: self.find_in_page())
         self.find_edit.step.connect(self.find_in_page)
-        self.find_edit.dismissed.connect(self.hide_find_bar)
         layout.addWidget(self.find_edit, 1)
         self.find_count = QLabel()
         self.find_count.setMinimumWidth(72)
@@ -1705,6 +1694,7 @@ class MiniBrowser(QMainWindow):
         if self.current_browser() is None or self.fullscreen_view is not None:
             return
         self.find_bar.show()
+        self.sync_escape_action()
         self.find_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.find_edit.selectAll()
         if self.find_edit.text():
@@ -1716,10 +1706,14 @@ class MiniBrowser(QMainWindow):
             view.page().findText("")  # removes the highlights
         if self.find_bar.isHidden():
             return
+        # The window's own focus, which also holds while another program is in front.
+        searching = self.focusWidget() is self.find_edit
         self.find_bar.hide()
         self.find_count.clear()
+        self.sync_escape_action()
         browser = self.current_browser()
-        if focus and browser is not None:
+        # Focus returns to the page from the find field, and stays wherever else it was.
+        if focus and searching and browser is not None:
             browser.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def find_step(self, backward):
@@ -1760,9 +1754,18 @@ class MiniBrowser(QMainWindow):
         if browser is self.tabs.currentWidget() and abs(factor - previous) > 0.001:
             self.show_status_message(f"Zoom {round(factor * 100)}%", 2500)
 
+    def sync_escape_action(self):
+        # While the window has nothing of its own to close, Esc must reach the page:
+        # dialogs, editors and players close with it.
+        browser = self.current_browser()
+        loading = browser is not None and bool(browser.property("is_loading"))
+        self.stop_action.setEnabled(loading or self.fullscreen_view is not None or not self.find_bar.isHidden())
+
     def handle_escape(self):
         if self.fullscreen_view is not None:
             self.leave_fullscreen()
+        elif not self.find_bar.isHidden():
+            self.hide_find_bar()
         else:
             self.trigger_browser_action(QWebEnginePage.WebAction.Stop)
 

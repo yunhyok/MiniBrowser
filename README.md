@@ -74,7 +74,7 @@ Authentication pages may return to the original application through a custom pro
 | --- | --- |
 | **Ctrl+F** | Find text in the page. **Enter** or **F3** goes to the next match, **Shift+Enter** or **Shift+F3** to the previous one. **Esc** closes the bar. |
 | **Ctrl++** / **Ctrl+-** / **Ctrl+0** | Zoom the current tab in or out in browser steps from 25% to 500%, or return to 100%. **Ctrl+=** and **Ctrl+wheel** also zoom. The status bar shows the new level. |
-| **Esc** | Leave a fullscreen page, or stop a page that is still loading. Otherwise the key goes to the page. |
+| **Esc** | Close the find bar, leave a fullscreen page, or stop a page that is still loading. Otherwise the key goes to the page. |
 
 The same commands are in the **View** menu. Videos and slides can use the whole screen from their own fullscreen button. MiniBrowser then names the site and shows how to leave. Switching or closing the tab also returns the window to its previous size. A tab keeps its zoom level when it moves to another site. A search ends when its page is replaced or another tab comes to the front.
 
