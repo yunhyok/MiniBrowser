@@ -104,6 +104,10 @@ class AntigravityBrowserTests(BrowserFixture):
         panel.titleChanged.emit("<img src='file:///C:/a.png'>")
         self.assertNotIn("<img", win.tabs.tabToolTip(0))
         self.assertIn("&lt;img", win.tabs.tabToolTip(0))
+        # The window title shows it as written, also after a visit to another tab.
+        win.tabs.setCurrentIndex(1)
+        win.tabs.setCurrentIndex(0)
+        self.assertEqual(win.windowTitle(), f"<img src='file:///C:/a.png'> — {mb.APP_DISPLAY_NAME}")
         panel.titleChanged.emit("Antigravity · A & B")
         bar = win.tabs.tabBar()
         QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(1).center())

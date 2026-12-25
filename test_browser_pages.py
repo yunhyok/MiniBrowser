@@ -181,30 +181,34 @@ class PageTests(PageFixture):
         self.assertFalse(win.stop_action.isEnabled())
         self.until(lambda: self.press(view, Qt.Key.Key_Escape), lambda: view.title() == "key Escape")
 
-        # An open find bar is the window's to close first, wherever the focus is. The next Esc is the page's again.
+        # An open find bar does not take the key from the page. As in Chromium, it closes from its own field.
         view.page().runJavaScript("document.title = 'keys'")
         self.wait_for(lambda: view.title() == "keys")
         win.find_action.trigger()
         win.find_edit.setText("alpha")
         self.wait_for(lambda: win.find_count.text() == "1 / 1")
         view.setFocus()
-        self.assertTrue(win.stop_action.isEnabled())
-        self.press(view, Qt.Key.Key_Escape)
-        self.assertTrue(win.find_bar.isHidden())
         self.assertFalse(win.stop_action.isEnabled())
-        self.assertIn(win.focusWidget(), (view, view.focusProxy()))
-        QTest.qWait(300)
-        self.assertEqual(view.title(), "keys")
         self.until(lambda: self.press(view, Qt.Key.Key_Escape), lambda: view.title() == "key Escape")
-        # From the address field, the bar closes and the field keeps the focus.
+        self.assertTrue(win.find_bar.isVisible())
+        win.find_action.trigger()
+        QTest.keyClick(win.find_edit, Qt.Key.Key_Escape)
+        self.assertTrue(win.find_bar.isHidden())
+        self.assertIn(win.focusWidget(), (view, view.focusProxy()))
+        # Closed with its button, the bar leaves the focus where it was.
         win.find_action.trigger()
         win.url_bar.setFocus()
-        QTest.keyClick(win.url_bar, Qt.Key.Key_Escape)
+        win.hide_find_bar()
         self.assertTrue(win.find_bar.isHidden())
         self.assertIs(win.focusWidget(), win.url_bar)
 
         view.setUrl(mb.QUrl(self.address("/stalled")))
         self.wait_for(lambda: win.stop_action.isEnabled())
+        # In the find field the key closes the bar, and the page goes on loading.
+        win.find_action.trigger()
+        QTest.keyClick(win.find_edit, Qt.Key.Key_Escape)
+        self.assertTrue(win.find_bar.isHidden())
+        self.assertTrue(view.property("is_loading"))
         self.press(view, Qt.Key.Key_Escape)
         self.wait_for(lambda: not view.property("is_loading"), 4)
         self.assertFalse(win.stop_action.isEnabled())
@@ -334,6 +338,10 @@ class PageTests(PageFixture):
         self.assertTrue(win.stop_action.isEnabled())
         self.press(view, Qt.Key.Key_F, CTRL)
         self.assertTrue(win.find_bar.isHidden())
+        # The address field is hidden. As in Chromium, Ctrl+L gives it no focus.
+        self.assertFalse(win.focus_url_action.isEnabled())
+        self.press(view, Qt.Key.Key_L, CTRL)
+        self.assertIsNot(win.focusWidget(), win.url_bar)
 
         self.press(view, Qt.Key.Key_Escape)
         # The window comes back at once, whether or not the page answers.
@@ -343,6 +351,7 @@ class PageTests(PageFixture):
         self.assertTrue(all(part.isVisible() for part in frame))
         self.assertTrue(win.bookmarks_bar.isHidden())
         self.assertFalse(win.stop_action.isEnabled())
+        self.assertTrue(win.focus_url_action.isEnabled())
 
         self.until(click, lambda: view.title() == "entered")
         self.assertTrue(win.isFullScreen())
@@ -405,9 +414,24 @@ class PageTests(PageFixture):
         self.wait_for(lambda: win.tabs.count() == 2)
         opened = win.current_browser()
         self.loaded(opened, "closing")
+        opened.setFocus()
         opened.page().runJavaScript("window.close()")
         self.wait_for(lambda: win.tabs.count() == 1)
         self.assertIs(win.current_browser(), view)
+        # The keyboard goes to the page that is shown again, not to the tab strip.
+        self.assertIn(win.focusWidget(), (view, view.focusProxy()))
+        # The same when the user closes the tab in front.
+        extra = win.create_tab(self.address("/other"))
+        self.loaded(extra, "Other")
+        extra.setFocus()
+        win.close_tab(win.tabs.indexOf(extra))
+        self.assertIn(win.focusWidget(), (view, view.focusProxy()))
+        # A tab closed in the background leaves the focus alone.
+        extra = win.create_tab(self.address("/other"), switch=False)
+        win.url_bar.setFocus()
+        win.close_tab(win.tabs.indexOf(extra))
+        self.assertIs(win.focusWidget(), win.url_bar)
+        view.setFocus()
 
         view.page().runJavaScript("window.close()")
         QTest.qWait(300)
@@ -416,6 +440,7 @@ class PageTests(PageFixture):
 
     def test_tab_opened_only_to_hand_over_a_download_closes_itself(self):
         win, view = self.win, self.go("/links", "links")
+        view.setFocus()
         with patch.object(win, "create_tab", wraps=win.create_tab) as created:
             self.js(view, "document.getElementById('zip').click(); 1")
             self.wait_for(lambda: (self.folder / "file.zip").exists() and not win.active_downloads)
@@ -423,6 +448,8 @@ class PageTests(PageFixture):
         self.wait_for(lambda: win.tabs.count() == 1)
         self.assertIs(win.current_browser(), view)
         self.assertEqual(view.title(), "links")
+        # The keyboard is back with the page that the link was on.
+        self.assertIn(win.focusWidget(), (view, view.focusProxy()))
         self.assertEqual((self.folder / "file.zip").read_bytes(), b"GET ")
 
         # The same for an address that another program asked this window to open.

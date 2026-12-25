@@ -689,12 +689,24 @@ class UrlLineEdit(QLineEdit):
 
 
 class FindEdit(QLineEdit):
-    """Enter goes to the next match and Shift+Enter to the previous one."""
+    """The find field keeps Enter and Esc for itself, ahead of the window shortcuts.
+
+    As in Chromium, Esc closes the bar only from here. Elsewhere the key keeps its meaning.
+    """
 
     step = pyqtSignal(bool)
+    dismissed = pyqtSignal()
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ShortcutOverride and event.key() == Qt.Key.Key_Escape:
+            event.accept()
+            return True
+        return super().event(event)
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if event.key() == Qt.Key.Key_Escape:
+            self.dismissed.emit()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.step.emit(bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
         else:
             super().keyPressEvent(event)
@@ -1146,7 +1158,7 @@ class MiniBrowser(QMainWindow):
         self.focus_url_action.triggered.connect(self.focus_url_bar)
         self.addAction(self.focus_url_action)
 
-        # Esc belongs to the page. This action is enabled only while the window has something to close or stop.
+        # Esc belongs to the page. This action is enabled only while it has something to stop.
         self.stop_action = QAction("Stop Loading", self)
         self.stop_action.setShortcut(QKeySequence("Escape"))
         self.stop_action.triggered.connect(self.handle_escape)
@@ -1445,6 +1457,7 @@ class MiniBrowser(QMainWindow):
             icon = self.codex_icon if codex else self.agent_icon
             index = self.tabs.insertTab(self.tabs.currentIndex() + 1, panel, icon, name)
             self.tabs.setTabToolTip(index, name)
+            panel.setProperty("tab_title", name)
             panel.titleChanged.connect(self.agent_title_changed)
         if switch:
             self.tabs.setCurrentWidget(panel)
@@ -1457,6 +1470,7 @@ class MiniBrowser(QMainWindow):
             return
         title = title.strip() or ("Codex" if panel is self.codex_tab else "Antigravity")
         index = self.tabs.indexOf(panel)
+        panel.setProperty("tab_title", title)
         self.tabs.setTabText(index, title.replace("&", "&&"))
         self.tabs.setTabToolTip(index, plain_tooltip(title))
         if self.tabs.currentWidget() is panel:
@@ -1546,7 +1560,7 @@ class MiniBrowser(QMainWindow):
                 self.progress_bar.hide()
         else:
             self.url_bar.clear()
-            self.update_window_title(self.tabs.tabToolTip(index) if native else "")
+            self.update_window_title((widget.property("tab_title") or "") if native else "")
             self.progress_bar.hide()
         self.update_tab_switch()
         self.update_navigation_actions()
@@ -1558,7 +1572,10 @@ class MiniBrowser(QMainWindow):
         for action in (self.page_source_action, self.set_current_home_action, self.reload_action, *self.web_view_actions):
             action.setEnabled(browser is not None)
         loading = browser is not None and bool(browser.property("is_loading"))
-        self.sync_escape_action()
+        # While idle, Esc must reach the page: dialogs, editors and players close with it.
+        self.stop_action.setEnabled(loading or self.fullscreen_view is not None)
+        # A fullscreen page hides the address field. As in Chromium, it then takes no focus.
+        self.focus_url_action.setEnabled(self.fullscreen_view is None)
         self.reload_action.setIcon(self.stop_icon if loading else self.reload_icon)
         self.reload_action.setText("Stop" if loading else "Reload")
         self.reload_action.setToolTip("Stop loading (Esc)" if loading else "Reload page (F5, Ctrl+R)")
@@ -1642,8 +1659,14 @@ class MiniBrowser(QMainWindow):
 
         if widget in self._recent_web_tabs:
             self._recent_web_tabs.remove(widget)
+        focused = self.focusWidget()
+        held_focus = focused is not None and (focused is widget or widget.isAncestorOf(focused))
         self.tabs.removeTab(index)
-        if self.tabs.currentWidget() in self.agent_panels():
+        shown = self.tabs.currentWidget()
+        if held_focus and shown is not None:
+            # Qt leaves the focus of a removed page on the tab strip. It belongs to the page shown now.
+            shown.setFocus(Qt.FocusReason.OtherFocusReason)
+        if shown in self.agent_panels():
             self.update_tab_switch()
         if widget is not None:
             if widget.page() is not None:
@@ -1670,6 +1693,7 @@ class MiniBrowser(QMainWindow):
         self.find_edit.setMaximumWidth(320)
         self.find_edit.textChanged.connect(lambda: self.find_in_page())
         self.find_edit.step.connect(self.find_in_page)
+        self.find_edit.dismissed.connect(self.hide_find_bar)
         layout.addWidget(self.find_edit, 1)
         self.find_count = QLabel()
         self.find_count.setMinimumWidth(72)
@@ -1694,7 +1718,6 @@ class MiniBrowser(QMainWindow):
         if self.current_browser() is None or self.fullscreen_view is not None:
             return
         self.find_bar.show()
-        self.sync_escape_action()
         self.find_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.find_edit.selectAll()
         if self.find_edit.text():
@@ -1710,7 +1733,6 @@ class MiniBrowser(QMainWindow):
         searching = self.focusWidget() is self.find_edit
         self.find_bar.hide()
         self.find_count.clear()
-        self.sync_escape_action()
         browser = self.current_browser()
         # Focus returns to the page from the find field, and stays wherever else it was.
         if focus and searching and browser is not None:
@@ -1754,18 +1776,9 @@ class MiniBrowser(QMainWindow):
         if browser is self.tabs.currentWidget() and abs(factor - previous) > 0.001:
             self.show_status_message(f"Zoom {round(factor * 100)}%", 2500)
 
-    def sync_escape_action(self):
-        # While the window has nothing of its own to close, Esc must reach the page:
-        # dialogs, editors and players close with it.
-        browser = self.current_browser()
-        loading = browser is not None and bool(browser.property("is_loading"))
-        self.stop_action.setEnabled(loading or self.fullscreen_view is not None or not self.find_bar.isHidden())
-
     def handle_escape(self):
         if self.fullscreen_view is not None:
             self.leave_fullscreen()
-        elif not self.find_bar.isHidden():
-            self.hide_find_bar()
         else:
             self.trigger_browser_action(QWebEnginePage.WebAction.Stop)
 

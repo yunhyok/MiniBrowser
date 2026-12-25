@@ -21,15 +21,19 @@ jobs:
       - name: Check the tag and read the release notes
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLISH: ${{ inputs.publish }}
         shell: pwsh
         run: |
           $match = Select-String -LiteralPath app_version.py -Pattern '^APP_VERSION = "(\d+\.\d+\.\d+)"$'
           if (-not $match) { throw 'Could not read APP_VERSION from app_version.py.' }
           $version = $match.Matches.Groups[1].Value
           if ($env:RELEASE_TAG -cne "v$version") { throw "release_tag must be v$version, the version of this source." }
-          $existing = git ls-remote --tags origin "refs/tags/$env:RELEASE_TAG"
-          if ($LASTEXITCODE -ne 0) { throw 'Could not read the tags of this repository.' }
-          if ($existing) { throw "The tag $env:RELEASE_TAG already exists." }
+          # A build that publishes nothing may repeat a released version.
+          if ($env:PUBLISH -eq 'true') {
+            $existing = git ls-remote --tags origin "refs/tags/$env:RELEASE_TAG"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read the tags of this repository.' }
+            if ($existing) { throw "The tag $env:RELEASE_TAG already exists." }
+          }
           # The first line of the notes is the release title. The rest is the description.
           $source = "docs/release-notes/$env:RELEASE_TAG.md"
           if (-not (Test-Path -LiteralPath $source)) { throw "Add $source before releasing." }
