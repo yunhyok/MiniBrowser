@@ -13,7 +13,7 @@ $progIdKeys = @("HKCU:\Software\Classes\$validationName.URL", "HKCU:\Software\Cl
 $shell = New-Object -ComObject WScript.Shell
 $desktopLink = Join-Path ($shell.SpecialFolders.Item('Desktop')) "$validationName.lnk"
 $startMenuDir = Join-Path ($shell.SpecialFolders.Item('Programs')) $validationName
-$versionMatch = Select-String -LiteralPath (Join-Path $root "mini_browser.py") -Pattern '^APP_VERSION = "([^"]+)"$'
+$versionMatch = Select-String -LiteralPath (Join-Path $root "app_version.py") -Pattern '^APP_VERSION = "([^"]+)"$'
 $version = $versionMatch.Matches.Groups[1].Value
 if (-not $version) { throw "Could not read APP_VERSION." }
 foreach ($path in @($validationRoot, $registryKey, $desktopLink, $startMenuDir, $browserKey) + $progIdKeys) {

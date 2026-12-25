@@ -111,7 +111,8 @@ class Conversation(QWidget):
             self.composer.edit.setPlaceholderText("Codex에 작업을 요청하세요.  Shift + Enter 줄바꿈")
         elif general:
             self.composer.edit.setPlaceholderText("메시지를 입력하세요.  Shift + Enter 줄바꿈")
-        self.composer.capabilities = client.caps.get("promptCapabilities") or {}
+        capabilities = client.caps.get("promptCapabilities")
+        self.composer.capabilities = capabilities if isinstance(capabilities, dict) else {}
         self.composer.submitted.connect(self.send)
         self.composer.cancel.connect(self.cancel)
         self.composer.option.connect(self.configure)
@@ -468,7 +469,10 @@ class Conversation(QWidget):
             self.has_turn = True
             self.activity = "답변 작성 중"
         elif kind == "permission_resolved":
-            self.pending.pop(data["requestId"], None)
+            # Also reaches here straight from the CLI, with any shape.
+            request = data.get("requestId")
+            if type(request) in (int, str):
+                self.pending.pop(request, None)
             self._next_request()
         elif kind == "agent_thought_chunk":
             self.activity = "검토 중"

@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import QApplication, QMenu
 from agy_composer import attachment
 from agy_state import read_layout
 from antigravity_tab import AntigravityTab
-from test_agy_client import CAPS, CONFIG, make_client
+from test_agy_client import CAPS, CONFIG, make_client, slot_errors
 
 
 class TabTests(unittest.TestCase):
@@ -62,11 +62,11 @@ class TabTests(unittest.TestCase):
         sip.delete(self.tab)
         self.app.processEvents()
 
-    def open(self, root=None, sid="first", history=None):
+    def open(self, root=None, sid="first", history=None, caps=CAPS):
         self.tab.open_project(str(root or self.proj))
         self.workspace = p = self.tab.current()
         self.wire = w = p.client.wire
-        w.reply("initialize", CAPS)
+        w.reply("initialize", caps)
         w.reply("session/list", history or {"sessions": []})
         w.update(sid, "available_commands_update", availableCommands=[{"name": "help"}])
         w.reply("session/new", {"sessionId": sid, "configOptions": CONFIG})
@@ -557,6 +557,32 @@ class TabTests(unittest.TestCase):
         self.assertIn("초안", chat.composer.edit.toPlainText())
         self.assertEqual(chat.turns, 0)
         self.assertNotIn("초안", self.tab.state_path.read_text(encoding="utf-8"))
+
+    def test_malformed_capabilities_and_resolved_notices_are_ignored(self):
+        errors = self.enterContext(slot_errors())
+        for number, capabilities in enumerate((True, ["image"], "image", 7)):
+            folder = self.root / f"형식 {number}"
+            folder.mkdir()
+            caps = {**CAPS, "agentCapabilities": {**CAPS["agentCapabilities"], "promptCapabilities": capabilities}}
+            chat = self.open(folder, f"session-{number}", caps=caps)
+            chat.composer.add_files([str(self.file)])
+            chat.composer.send.click()
+            # Without a readable list of formats, the attachment stays in the draft.
+            self.assertFalse(self.wire.sent("session/prompt"))
+            self.assertFalse(chat.alert.isHidden())
+            self.assertEqual(len(chat.composer.files), 1)
+
+        chat = self.open()
+        self.send(chat)
+        self.wire.ask("first", 770)
+        self.wire.update("first", "permission_resolved")
+        for request in (None, True, 7.5, ["770"], {"id": 770}, "770"):
+            self.wire.update("first", "permission_resolved", requestId=request)
+        self.assertEqual(list(chat.pending), [770])
+        self.assertFalse(chat.permission.isHidden())
+        chat.permission.deny.click()
+        self.assertEqual(self.wire.answers(770)[0]["optionId"], "no")
+        self.assertEqual(errors, [])
 
     def test_two_live_sessions_permission_review_and_steering(self):
         a = self.open()

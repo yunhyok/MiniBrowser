@@ -1,4 +1,4 @@
-# 01 / MiniBrowser 0.6.0 - 일반 대화와 프로젝트 시작
+# 01 / MiniBrowser 0.7.0 - 일반 대화와 프로젝트 시작
 
 1. 이전 MiniBrowser가 실행 중이면 작업을 저장하고 모든 창을 닫을 것. 같은 프로필에서는 먼저 실행한 버전의 창이 열림.
 2. 설치판은 `MiniBrowserSetup.exe` 실행 후 설치 위치 선택. 전체 사용자 설치의 기본 위치는 `Program Files\MiniBrowser`. 포터블판은 ZIP 전체를 새 폴더에 풀고 `MiniBrowser.exe` 실행.

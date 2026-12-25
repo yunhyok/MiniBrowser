@@ -1,11 +1,15 @@
+import html
 import json
 import os
 import re
 import sys
 import tempfile
+import time
+import traceback
 import urllib.parse
 
-from PyQt6.QtCore import QDir, QLocale, QSize, Qt, QTimer, QUrl
+from PyQt6 import sip
+from PyQt6.QtCore import QDir, QEvent, QLocale, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
@@ -31,6 +35,7 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -47,6 +52,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from app_version import APP_VERSION
 from browser_instance import BrowserInstance, valid_launch_url
 from tec_relay import start_relay
 
@@ -73,7 +79,6 @@ DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 CHATGPT_URL = "https://chatgpt.com/"
 APP_NAME = "MiniBrowser"
-APP_VERSION = "0.6.0"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
@@ -82,12 +87,16 @@ APP_DATA_DIR = os.path.join(
 PROFILE_DIR = os.path.join(APP_DATA_DIR, "profile")
 CACHE_DIR = os.path.join(APP_DATA_DIR, "cache")
 SETTINGS_FILE = os.path.join(APP_DATA_DIR, "settings.json")
+ERROR_LOG_FILE = os.path.join(APP_DATA_DIR, "error.log")
+ERROR_LOG_LIMIT = 256 * 1024
 WEB_SCHEMES = {"http", "https", "file", "view-source", "about", "data", "blob"}
 APP_ICON_RELATIVE_PATH = ("assets", "minibrowser.ico")
 DOWNLOAD_PATH_MARKERS = (
     "/api/desktop/",
 )
 SEARCH_URL_TEMPLATE = "https://www.google.com/search?q={query}"
+# The same steps as Chromium. Qt WebEngine accepts factors from 0.25 to 5.
+ZOOM_LEVELS = (0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0)
 
 
 APP_STYLESHEET = """
@@ -266,6 +275,36 @@ QTabBar#BrowserTabBar::close-button:hover {
     background-color: #cdd8e8;
 }
 
+QWidget#FindBar {
+    background-color: #ffffff;
+    border-top: 1px solid #e0e2e6;
+}
+
+QWidget#FindBar QLabel {
+    color: #5a6270;
+    font-size: 12px;
+}
+
+QWidget#FindBar QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px;
+}
+
+QWidget#FindBar QToolButton:hover {
+    background-color: #e8ecf3;
+}
+
+QLabel#FullScreenNote {
+    background-color: #202124;
+    color: #ffffff;
+    border: 1px solid #5f6368;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-size: 14px;
+}
+
 QStatusBar {
     background-color: #f5f6f8;
     color: #5a6270;
@@ -405,6 +444,53 @@ def launcher_icon(*, code):
     painter.drawPath(path)
     painter.end()
     return QIcon(pixmap)
+
+
+def plain_tooltip(text):
+    """Show page titles, bookmark names and file names literally.
+
+    Qt renders a tooltip that looks like HTML as rich text, and rich text
+    opens the files that its image tags name.
+    """
+    if not Qt.mightBeRichText(text):
+        return text
+    return f"<p style='white-space:pre'>{html.escape(text, quote=False)}</p>"
+
+
+def next_zoom(current, step):
+    """The nearest preset above (step > 0) or below the current zoom factor."""
+    if step > 0:
+        return next((level for level in ZOOM_LEVELS if level > current + 0.005), ZOOM_LEVELS[-1])
+    return next((level for level in reversed(ZOOM_LEVELS) if level < current - 0.005), ZOOM_LEVELS[0])
+
+
+def log_unhandled_error(kind, trace, path=None):
+    """Append where an unexpected error happened. Returns False if the log is not writable."""
+    path = path or ERROR_LOG_FILE
+    lines = [f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {APP_DISPLAY_NAME}  {kind.__name__}"]
+    # The message can hold a page address, file name or CLI output. Record the location only.
+    lines += [f"  {os.path.basename(frame.filename)}:{frame.lineno} in {frame.name}"
+              for frame in traceback.extract_tb(trace)[-12:]]
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        recent = os.path.exists(path) and os.path.getsize(path) < ERROR_LOG_LIMIT
+        with open(path, "a" if recent else "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n\n")
+    except OSError:
+        return False
+    return True
+
+
+def report_unhandled_error(kind, error, trace):
+    """PyQt ends the process when a slot raises. Keep tabs, downloads and CLI sessions alive instead."""
+    sys.__excepthook__(kind, error, trace)
+    if not issubclass(kind, Exception):
+        return
+    saved = log_unhandled_error(kind, trace)
+    note = f"An unexpected error was recorded in {ERROR_LOG_FILE}." if saved else "An unexpected error occurred."
+    for window in QApplication.topLevelWidgets():
+        if isinstance(window, MiniBrowser):
+            window.show_status_message(f"{note} Restart MiniBrowser if something stops responding.", 10000)
 
 
 def is_chatgpt_url(url):
@@ -602,6 +688,71 @@ class UrlLineEdit(QLineEdit):
         QTimer.singleShot(0, self.selectAll)
 
 
+class FindEdit(QLineEdit):
+    """The find field keeps Enter and Esc for itself, ahead of the window shortcuts.
+
+    As in Chromium, Esc closes the bar only from here. Elsewhere the key keeps its meaning.
+    """
+
+    step = pyqtSignal(bool)
+    dismissed = pyqtSignal()
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ShortcutOverride and event.key() == Qt.Key.Key_Escape:
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.dismissed.emit()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.step.emit(bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+        else:
+            super().keyPressEvent(event)
+
+
+class FullScreenNote(QLabel):
+    """Says who filled the screen and how to leave, as browsers do when the window frame disappears."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.setObjectName("FullScreenNote")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(5000)
+        self.timer.timeout.connect(self.hide)
+        window.installEventFilter(self)
+        self.hide()
+
+    def announce(self, origin):
+        self.ensurePolished()
+        # The end of a host name says whose site it is. Shorten a long one from the left.
+        host = self.fontMetrics().elidedText(origin.host(), Qt.TextElideMode.ElideLeft, 360)
+        self.setText(f"{host} is now full screen. Press Esc to exit." if host else "Press Esc to exit full screen.")
+        self.place()
+        self.show()
+        self.raise_()
+        self.timer.start()
+
+    def dismiss(self):
+        self.timer.stop()
+        self.hide()
+
+    def place(self):
+        self.adjustSize()
+        self.move(max(0, (self.parentWidget().width() - self.width()) // 2), 32)
+
+    def eventFilter(self, watched, event):
+        # The window reaches its fullscreen size after the note is shown.
+        if event.type() == QEvent.Type.Resize and not self.isHidden():
+            self.place()
+        return False
+
+
 class TabBar(QTabBar):
     """A QTabBar that closes a tab when it is middle-clicked."""
 
@@ -663,7 +814,9 @@ class DownloadPage(QWebEnginePage):
         if self.browser_window.open_external_scheme(url, user_initiated, source_url):
             return False
 
-        if is_main_frame and self.browser_window.looks_like_download(url):
+        # Requesting the address again would turn a submitted form into a plain GET without its fields.
+        submitted = nav_type == QWebEnginePage.NavigationType.NavigationTypeFormSubmitted
+        if is_main_frame and not submitted and self.browser_window.looks_like_download(url):
             self.browser_window.open_download_url(url, self)
             return False
 
@@ -718,9 +871,44 @@ class PopupWindow(QMainWindow):
         browser_window.configure_settings(self.browser.settings())
         page.linkHovered.connect(browser_window.handle_link_hovered)
         page.windowCloseRequested.connect(self.close)
+        page.fullScreenRequested.connect(self.handle_fullscreen_request)
 
         self.browser.titleChanged.connect(self.update_title)
         self.browser.urlChanged.connect(self.update_title)
+
+        # Enabled in fullscreen only, so that pages receive Esc at other times.
+        self.exit_fullscreen_action = QAction(self)
+        self.exit_fullscreen_action.setShortcut(QKeySequence("Escape"))
+        self.exit_fullscreen_action.setEnabled(False)
+        self.exit_fullscreen_action.triggered.connect(self.leave_fullscreen)
+        self.addAction(self.exit_fullscreen_action)
+        self.fullscreen_note = FullScreenNote(self)
+        self._page_fullscreen = False
+        self._state_before_fullscreen = Qt.WindowState.WindowNoState
+
+    def handle_fullscreen_request(self, request):
+        request.accept()
+        if not request.toggleOn():
+            self.leave_fullscreen()
+        elif not self._page_fullscreen:
+            self._page_fullscreen = True
+            self._state_before_fullscreen = self.windowState()
+            self.showFullScreen()
+            self.exit_fullscreen_action.setEnabled(True)
+            self.fullscreen_note.announce(request.origin())
+
+    def leave_fullscreen(self):
+        if not self._page_fullscreen:
+            return
+        self._page_fullscreen = False
+        self.exit_fullscreen_action.setEnabled(False)
+        self.fullscreen_note.dismiss()
+        # The window returns even if the page does not answer. Harmless when the page has already left.
+        self.browser.triggerPageAction(QWebEnginePage.WebAction.ExitFullScreen)
+        if self._state_before_fullscreen & Qt.WindowState.WindowMaximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
 
     def update_title(self, _value=None):
         title = (self.browser.title() or "").strip()
@@ -737,6 +925,11 @@ class MiniBrowser(QMainWindow):
         self.codex_tab = None
         self._recent_web_tabs = []
         self._active_tab = None
+        self._find_view = None
+        self._find_request = None
+        self.fullscreen_view = None
+        self._hidden_for_fullscreen = []
+        self._state_before_fullscreen = Qt.WindowState.WindowNoState
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(QIcon(resource_path(*APP_ICON_RELATIVE_PATH)))
         self.resize(1280, 840)
@@ -811,7 +1004,9 @@ class MiniBrowser(QMainWindow):
         central_layout.setSpacing(0)
         central_layout.addWidget(self.progress_bar)
         central_layout.addWidget(self.tabs)
+        central_layout.addWidget(self.create_find_bar())
         self.setCentralWidget(central_widget)
+        self.fullscreen_note = FullScreenNote(self)
 
         self.status_bar = self.statusBar()
         self.status_bar.setObjectName("BrowserStatus")
@@ -842,7 +1037,7 @@ class MiniBrowser(QMainWindow):
     def closeEvent(self, event):
         # Do not tear down either workspace if another one vetoes window closure.
         panels = self.agent_panels()
-        if not all(panel.can_close() for panel in panels):
+        if not self.confirm_abandon_downloads() or not all(panel.can_close() for panel in panels):
             event.ignore()
             return
         self._remember_antigravity()
@@ -853,9 +1048,20 @@ class MiniBrowser(QMainWindow):
             window.close()
         super().closeEvent(event)
 
+    def confirm_abandon_downloads(self):
+        count = len(self.active_downloads)
+        if not count:
+            return True
+        return QMessageBox.question(
+            self, "Downloads in progress",
+            f"{count} download{'s are' if count > 1 else ' is'} still in progress.\n\n"
+            "Close MiniBrowser and stop downloading?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
+
     def shutdown_profile(self):
         # Pages must be destroyed before their disk profile is flushed on exit.
-        from PyQt6 import sip
         self._remember_antigravity()
         for panel in self.agent_panels():
             self.shutdown_agent(panel)
@@ -952,10 +1158,37 @@ class MiniBrowser(QMainWindow):
         self.focus_url_action.triggered.connect(self.focus_url_bar)
         self.addAction(self.focus_url_action)
 
+        # Esc belongs to the page. This action is enabled only while it has something to stop.
         self.stop_action = QAction("Stop Loading", self)
         self.stop_action.setShortcut(QKeySequence("Escape"))
-        self.stop_action.triggered.connect(lambda: self.trigger_browser_action(QWebEnginePage.WebAction.Stop))
+        self.stop_action.triggered.connect(self.handle_escape)
         self.addAction(self.stop_action)
+
+        self.find_action = QAction("Find in Page...", self)
+        self.find_action.setShortcut(QKeySequence("Ctrl+F"))
+        self.find_action.triggered.connect(self.show_find_bar)
+        self.find_next_action = QAction("Find Next", self)
+        self.find_next_action.setShortcut(QKeySequence("F3"))
+        self.find_next_action.triggered.connect(lambda: self.find_step(False))
+        self.find_previous_action = QAction("Find Previous", self)
+        self.find_previous_action.setShortcut(QKeySequence("Shift+F3"))
+        self.find_previous_action.triggered.connect(lambda: self.find_step(True))
+
+        self.zoom_in_action = QAction("Zoom In", self)
+        self.zoom_in_action.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        self.zoom_in_action.triggered.connect(lambda: self.change_zoom(1))
+        self.zoom_out_action = QAction("Zoom Out", self)
+        self.zoom_out_action.setShortcut(QKeySequence("Ctrl+-"))
+        self.zoom_out_action.triggered.connect(lambda: self.change_zoom(-1))
+        self.zoom_reset_action = QAction("Actual Size", self)
+        self.zoom_reset_action.setShortcut(QKeySequence("Ctrl+0"))
+        self.zoom_reset_action.triggered.connect(lambda: self.change_zoom(0))
+        self.web_view_actions = (
+            self.find_action, self.find_next_action, self.find_previous_action,
+            self.zoom_in_action, self.zoom_out_action, self.zoom_reset_action,
+        )
+        # Added to the window as well, so that the shortcuts do not depend on a visible menu bar.
+        self.addActions(self.web_view_actions)
 
         for shortcut, offset in (("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1)):
             action = QAction(self)
@@ -991,6 +1224,8 @@ class MiniBrowser(QMainWindow):
         self.download_heading = self.download_menu.addAction("No downloads this session")
         self.download_heading.setEnabled(False)
         self.download_separator = self.download_menu.addSeparator()
+        self.cancel_downloads_action = self.download_menu.addAction("Cancel downloads in progress", self.cancel_active_downloads)
+        self.cancel_downloads_action.setVisible(False)
         self.download_menu.addAction("Open downloads folder", lambda: self.open_download_folder(self.download_dir))
         self.downloads_button = QToolButton(navbar)
         self.downloads_button.setObjectName("DownloadsButton")
@@ -1097,6 +1332,14 @@ class MiniBrowser(QMainWindow):
         view_menu = self.menuBar().addMenu("View")
         view_menu.addAction(self.reload_action)
         view_menu.addAction(self.page_source_action)
+        view_menu.addSeparator()
+        view_menu.addAction(self.find_action)
+        view_menu.addAction(self.find_next_action)
+        view_menu.addAction(self.find_previous_action)
+        view_menu.addSeparator()
+        view_menu.addAction(self.zoom_in_action)
+        view_menu.addAction(self.zoom_out_action)
+        view_menu.addAction(self.zoom_reset_action)
         view_menu.addSeparator()
         view_menu.addAction(self.focus_url_action)
         view_menu.addAction(self.downloads_action)
@@ -1214,6 +1457,7 @@ class MiniBrowser(QMainWindow):
             icon = self.codex_icon if codex else self.agent_icon
             index = self.tabs.insertTab(self.tabs.currentIndex() + 1, panel, icon, name)
             self.tabs.setTabToolTip(index, name)
+            panel.setProperty("tab_title", name)
             panel.titleChanged.connect(self.agent_title_changed)
         if switch:
             self.tabs.setCurrentWidget(panel)
@@ -1226,8 +1470,9 @@ class MiniBrowser(QMainWindow):
             return
         title = title.strip() or ("Codex" if panel is self.codex_tab else "Antigravity")
         index = self.tabs.indexOf(panel)
+        panel.setProperty("tab_title", title)
         self.tabs.setTabText(index, title.replace("&", "&&"))
-        self.tabs.setTabToolTip(index, title)
+        self.tabs.setTabToolTip(index, plain_tooltip(title))
         if self.tabs.currentWidget() is panel:
             self.update_window_title(title)
 
@@ -1267,6 +1512,10 @@ class MiniBrowser(QMainWindow):
         browser.loadStarted.connect(lambda view=browser: self.tab_load_started(view))
         browser.loadProgress.connect(lambda value, view=browser: self.tab_load_progress(view, value))
         browser.loadFinished.connect(lambda ok, view=browser: self.tab_load_finished(view, ok))
+        page.windowCloseRequested.connect(lambda view=browser: self.close_requested_tab(view))
+        page.fullScreenRequested.connect(lambda request, view=browser: self.handle_fullscreen_request(view, request))
+        # Ctrl+wheel changes the zoom inside Qt WebEngine. Report that as well.
+        page.zoomFactorChanged.connect(lambda factor, view=browser: self.zoom_changed(view, factor))
         if url or load_default:
             browser.setUrl(QUrl(normalize_url(url or self.home_page)))
         return browser
@@ -1286,10 +1535,15 @@ class MiniBrowser(QMainWindow):
         if widget is self._active_tab:
             return
         self._active_tab = widget
+        # A search and a fullscreen video belong to the tab that was left.
+        searching = self.focusWidget() is self.find_edit
+        self.hide_find_bar(focus=False)
+        if self.fullscreen_view is not None:
+            self.leave_fullscreen()
         native = widget in self.agent_panels()
         self.status_bar.clearMessage()
         # A shortcut from the URL field must never leave a prompt in web search.
-        if widget is not None and (native or self.focusWidget() is self.url_bar):
+        if widget is not None and (native or searching or self.focusWidget() is self.url_bar):
             widget.setFocus(Qt.FocusReason.OtherFocusReason)
         self.url_bar.setPlaceholderText("새 웹 탭에서 검색 또는 주소 열기" if native else "Search or enter address")
         browser = self.current_browser()
@@ -1301,12 +1555,12 @@ class MiniBrowser(QMainWindow):
             self.update_window_title(browser.title())
             if browser.property("is_loading"):
                 self.progress_bar.setValue(0)
-                self.progress_bar.show()
+                self.progress_bar.setVisible(self.fullscreen_view is None)
             else:
                 self.progress_bar.hide()
         else:
             self.url_bar.clear()
-            self.update_window_title(self.tabs.tabToolTip(index) if native else "")
+            self.update_window_title((widget.property("tab_title") or "") if native else "")
             self.progress_bar.hide()
         self.update_tab_switch()
         self.update_navigation_actions()
@@ -1315,9 +1569,13 @@ class MiniBrowser(QMainWindow):
         browser = self.current_browser()
         self.back_action.setEnabled(browser is not None and browser.history().canGoBack())
         self.forward_action.setEnabled(browser is not None and browser.history().canGoForward())
-        for action in (self.page_source_action, self.set_current_home_action, self.reload_action, self.stop_action):
+        for action in (self.page_source_action, self.set_current_home_action, self.reload_action, *self.web_view_actions):
             action.setEnabled(browser is not None)
         loading = browser is not None and bool(browser.property("is_loading"))
+        # While idle, Esc must reach the page: dialogs, editors and players close with it.
+        self.stop_action.setEnabled(loading or self.fullscreen_view is not None)
+        # A fullscreen page hides the address field. As in Chromium, it then takes no focus.
+        self.focus_url_action.setEnabled(self.fullscreen_view is None)
         self.reload_action.setIcon(self.stop_icon if loading else self.reload_icon)
         self.reload_action.setText("Stop" if loading else "Reload")
         self.reload_action.setToolTip("Stop loading (Esc)" if loading else "Reload page (F5, Ctrl+R)")
@@ -1340,8 +1598,9 @@ class MiniBrowser(QMainWindow):
     def tab_title_changed(self, browser, title):
         index = self.tabs.indexOf(browser)
         if index >= 0:
-            self.tabs.setTabText(index, title or "New Tab")
-            self.tabs.setTabToolTip(index, title or "New Tab")
+            # The tab bar treats "&" as a keyboard mnemonic and the tooltip treats tags as HTML.
+            self.tabs.setTabText(index, (title or "New Tab").replace("&", "&&"))
+            self.tabs.setTabToolTip(index, plain_tooltip(title or "New Tab"))
             if browser is self.tabs.currentWidget():
                 self.update_window_title(title)
 
@@ -1353,8 +1612,10 @@ class MiniBrowser(QMainWindow):
     def tab_load_started(self, browser):
         browser.setProperty("is_loading", True)
         if browser is self.tabs.currentWidget():
+            # The matches belong to the page that is being replaced.
+            self.hide_find_bar()
             self.progress_bar.setValue(0)
-            self.progress_bar.show()
+            self.progress_bar.setVisible(self.fullscreen_view is None)
             self.update_navigation_actions()
 
     def tab_load_progress(self, browser, value):
@@ -1398,13 +1659,188 @@ class MiniBrowser(QMainWindow):
 
         if widget in self._recent_web_tabs:
             self._recent_web_tabs.remove(widget)
+        focused = self.focusWidget()
+        held_focus = focused is not None and (focused is widget or widget.isAncestorOf(focused))
         self.tabs.removeTab(index)
-        if self.tabs.currentWidget() in self.agent_panels():
+        shown = self.tabs.currentWidget()
+        if held_focus and shown is not None:
+            # Qt leaves the focus of a removed page on the tab strip. It belongs to the page shown now.
+            shown.setFocus(Qt.FocusReason.OtherFocusReason)
+        if shown in self.agent_panels():
             self.update_tab_switch()
         if widget is not None:
             if widget.page() is not None:
                 widget.page().deleteLater()
             widget.deleteLater()
+
+    def close_requested_tab(self, browser):
+        """A page that calls window.close() closes its own tab. The last tab stays as it is."""
+        index = self.tabs.indexOf(browser)
+        if index >= 0 and self.tabs.count() > 1:
+            self.close_tab(index)
+
+    def create_find_bar(self):
+        self.find_bar = QWidget()
+        self.find_bar.setObjectName("FindBar")
+        self.find_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        layout = QHBoxLayout(self.find_bar)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(4)
+        self.find_edit = FindEdit()
+        self.find_edit.setPlaceholderText("Find in page")
+        self.find_edit.setAccessibleName("Find in page")
+        self.find_edit.setClearButtonEnabled(True)
+        self.find_edit.setMaximumWidth(320)
+        self.find_edit.textChanged.connect(lambda: self.find_in_page())
+        self.find_edit.step.connect(self.find_in_page)
+        self.find_edit.dismissed.connect(self.hide_find_bar)
+        layout.addWidget(self.find_edit, 1)
+        self.find_count = QLabel()
+        self.find_count.setMinimumWidth(72)
+        layout.addWidget(self.find_count)
+        for name, glyph, fallback, callback in (
+            ("Previous match (Shift+Enter)", "\ue70e", QStyle.StandardPixmap.SP_ArrowUp, lambda: self.find_in_page(True)),
+            ("Next match (Enter)", "\ue70d", QStyle.StandardPixmap.SP_ArrowDown, lambda: self.find_in_page(False)),
+            ("Close find bar (Esc)", "\ue711", QStyle.StandardPixmap.SP_TitleBarCloseButton, lambda: self.hide_find_bar()),
+        ):
+            button = QToolButton(self.find_bar)
+            button.setIcon(toolbar_icon(glyph, fallback))
+            button.setIconSize(QSize(16, 16))
+            button.setToolTip(name)
+            button.setAccessibleName(name)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        layout.addStretch(2)
+        self.find_bar.hide()
+        return self.find_bar
+
+    def show_find_bar(self):
+        if self.current_browser() is None or self.fullscreen_view is not None:
+            return
+        self.find_bar.show()
+        self.find_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.find_edit.selectAll()
+        if self.find_edit.text():
+            self.find_in_page()
+
+    def hide_find_bar(self, focus=True):
+        view, self._find_view, self._find_request = self._find_view, None, None
+        if view is not None and not sip.isdeleted(view):
+            view.page().findText("")  # removes the highlights
+        if self.find_bar.isHidden():
+            return
+        # The window's own focus, which also holds while another program is in front.
+        searching = self.focusWidget() is self.find_edit
+        self.find_bar.hide()
+        self.find_count.clear()
+        browser = self.current_browser()
+        # Focus returns to the page from the find field, and stays wherever else it was.
+        if focus and searching and browser is not None:
+            browser.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def find_step(self, backward):
+        if self.find_bar.isHidden() or not self.find_edit.text():
+            self.show_find_bar()
+        else:
+            self.find_in_page(backward)
+
+    def find_in_page(self, backward=False):
+        browser = self.current_browser()
+        if browser is None or self.find_bar.isHidden():
+            return
+        text = self.find_edit.text()
+        self._find_view = browser if text else None
+        self._find_request = request = object() if text else None
+        if not text:
+            self.find_count.clear()
+        flags = QWebEnginePage.FindFlag.FindBackward if backward else QWebEnginePage.FindFlag(0)
+        browser.page().findText(text, flags, lambda result: self.find_finished(request, result))
+
+    def find_finished(self, request, result):
+        # Qt answers a search that newer typing replaced with an empty result. Show the latest only.
+        if request is None or request is not self._find_request:
+            return
+        total = result.numberOfMatches()
+        self.find_count.setText(f"{result.activeMatch()} / {total}" if total else "No matches")
+
+    def change_zoom(self, step):
+        browser = self.current_browser()
+        if browser is not None:
+            browser.setZoomFactor(next_zoom(browser.zoomFactor(), step) if step else 1.0)
+
+    def zoom_changed(self, browser, factor):
+        previous = browser.property("zoom_factor") or 1.0
+        browser.setProperty("zoom_factor", factor)
+        # Ctrl+wheel bypasses the factor that Qt applies again after a move to another site. Keep it as well.
+        browser.setZoomFactor(factor)
+        if browser is self.tabs.currentWidget() and abs(factor - previous) > 0.001:
+            self.show_status_message(f"Zoom {round(factor * 100)}%", 2500)
+
+    def handle_escape(self):
+        if self.fullscreen_view is not None:
+            self.leave_fullscreen()
+        else:
+            self.trigger_browser_action(QWebEnginePage.WebAction.Stop)
+
+    def fullscreen_chrome(self):
+        return (self.menuBar(), self.navbar, self.tabs.tabBar(),
+                self.tabs.cornerWidget(Qt.Corner.TopRightCorner), self.status_bar)
+
+    def handle_fullscreen_request(self, browser, request):
+        """Pages ask to fill the screen for video. Only the tab in front may do so."""
+        if not request.toggleOn():
+            request.accept()
+            if browser is self.fullscreen_view:
+                self.leave_fullscreen()
+        elif browser is self.tabs.currentWidget() and self.fullscreen_view in (None, browser):
+            request.accept()
+            self.enter_fullscreen(browser, request.origin())
+        else:
+            request.reject()
+
+    def enter_fullscreen(self, browser, origin):
+        if self.fullscreen_view is not None:
+            return
+        self.hide_find_bar(focus=False)
+        self.fullscreen_view = browser
+        self._state_before_fullscreen = self.windowState()
+        self._hidden_for_fullscreen = [widget for widget in self.fullscreen_chrome() if not widget.isHidden()]
+        for widget in self._hidden_for_fullscreen:
+            widget.hide()
+        self.sync_bookmarks_bar()
+        # The loading strip keeps its height while hidden. Give that back to the page as well.
+        self.set_progress_space(False)
+        self.showFullScreen()
+        self.fullscreen_note.announce(origin)
+        self.update_navigation_actions()
+
+    def leave_fullscreen(self):
+        browser, self.fullscreen_view = self.fullscreen_view, None
+        if browser is None:
+            return
+        self.fullscreen_note.dismiss()
+        if not sip.isdeleted(browser):
+            # The window returns even if the page does not answer. Harmless when the page has already left.
+            browser.triggerPageAction(QWebEnginePage.WebAction.ExitFullScreen)
+        for widget in self._hidden_for_fullscreen:
+            widget.show()
+        self._hidden_for_fullscreen = []
+        self.sync_bookmarks_bar()
+        self.set_progress_space(True)
+        if self._state_before_fullscreen & Qt.WindowState.WindowMaximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
+        current = self.current_browser()
+        self.progress_bar.setVisible(current is not None and bool(current.property("is_loading")))
+        self.update_navigation_actions()
+
+    def set_progress_space(self, reserved):
+        policy = self.progress_bar.sizePolicy()
+        policy.setRetainSizeWhenHidden(reserved)
+        self.progress_bar.setSizePolicy(policy)
+        if not reserved:
+            self.progress_bar.hide()
 
     def configure_settings(self, settings):
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
@@ -1412,6 +1848,8 @@ class MiniBrowser(QMainWindow):
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
+        # Video players and slides ask for the whole screen. Esc leaves it again.
+        settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
         # Let the page intercept auth redirects; external apps still require approval.
         settings.setUnknownUrlSchemePolicy(QWebEngineSettings.UnknownUrlSchemePolicy.AllowAllUnknownUrlSchemes)
 
@@ -1499,7 +1937,7 @@ class MiniBrowser(QMainWindow):
             action = self.download_actions.get(download)
             if action is not None:
                 action.setText(f"{filename.replace('&', '&&')} — Failed to start")
-                action.setToolTip(str(error))
+                action.setToolTip(plain_tooltip(str(error)))
                 action.setEnabled(False)
             self.forget_download(download)
             try:
@@ -1515,6 +1953,7 @@ class MiniBrowser(QMainWindow):
             self.show_status_message(f"Download failed: {error}", 6000)
             return
 
+        self.close_blank_origin(download)
         self.show_status_message(f"Downloading {filename}…", 5000)
 
     def download_state_changed(self, state, download):
@@ -1550,7 +1989,7 @@ class MiniBrowser(QMainWindow):
         filename = download.downloadFileName()
         short_name = self.fontMetrics().elidedText(filename, Qt.TextElideMode.ElideMiddle, 280)
         action.setText(f"{short_name} — {status}".replace("&", "&&"))
-        action.setToolTip(f"{action.data()}\n{status}")
+        action.setToolTip(plain_tooltip(f"{action.data()}\n{status}"))
         action.setEnabled(state == states.DownloadCompleted)
         self.refresh_download_button(f"{filename} — {status}")
         if state in (states.DownloadCompleted, states.DownloadInterrupted, states.DownloadCancelled):
@@ -1563,13 +2002,47 @@ class MiniBrowser(QMainWindow):
         label = f"Downloads (Ctrl+J) — {count} in progress" if count else "Downloads (Ctrl+J)"
         self.downloads_button.setText(str(count) if count else "")
         self.downloads_button.setAccessibleName(label)
-        self.downloads_button.setToolTip(f"{label}\n{self.latest_download_status}" if self.latest_download_status else label)
+        self.downloads_button.setToolTip(plain_tooltip(f"{label}\n{self.latest_download_status}".strip()))
+        self.cancel_downloads_action.setVisible(bool(count))
         busy = bool(count)
         if self.downloads_button.property("busy") != busy:
             self.downloads_button.setProperty("busy", busy)
             self.downloads_button.style().unpolish(self.downloads_button)
             self.downloads_button.style().polish(self.downloads_button)
         self.download_heading.setText("Recent downloads (this session)" if self.download_history else "No downloads this session")
+
+    def cancel_active_downloads(self):
+        for download in list(self.active_downloads):
+            try:
+                download.cancel()
+            except RuntimeError:
+                self.forget_download(download)
+
+    def close_blank_origin(self, download):
+        """Close the tab or popup that a site opened only to hand over a download."""
+        page = download.page()
+        view = QWebEngineView.forPage(page) if isinstance(page, DownloadPage) else None
+        if isinstance(view, BrowserView) and view.history().count() == 0:
+            source = download.url()
+            # The request is still being delivered by this page. Let the signal return first.
+            QTimer.singleShot(0, lambda: self.close_blank_view(view, source))
+
+    def close_blank_view(self, view, source):
+        if sip.isdeleted(view) or view.history().count():
+            return
+        window = view.window()
+        if isinstance(window, PopupWindow):
+            window.close()
+            return
+        index = self.tabs.indexOf(view)
+        if index < 0:
+            return
+        if self.tabs.count() > 1:
+            self.close_tab(index)
+        elif source != QUrl(normalize_url(self.home_page)) and not view.property("sent_home"):
+            # The only tab shows the home page instead. Once, in case home itself leads to a download.
+            view.setProperty("sent_home", True)
+            self.close_tab(index)
 
     def show_downloads(self):
         anchor = self.downloads_button if self.downloads_button.isVisible() else self.menuBar()
@@ -1758,7 +2231,12 @@ class MiniBrowser(QMainWindow):
 
     def set_bookmarks_bar_visible(self, visible):
         self.bookmarks_bar_visible = bool(visible)
-        self.bookmarks_bar.setVisible(self.bookmarks_bar_visible and bool(self.bookmarks))
+        self.sync_bookmarks_bar()
+
+    def sync_bookmarks_bar(self):
+        self.bookmarks_bar.setVisible(
+            self.bookmarks_bar_visible and bool(self.bookmarks) and self.fullscreen_view is None
+        )
 
     def show_bookmark_context_menu(self, button, url_str, pos):
         menu = QMenu(self)
@@ -1785,7 +2263,7 @@ class MiniBrowser(QMainWindow):
                 title, url_str = item["title"], item["url"]
                 menu_label = metrics.elidedText(title, Qt.TextElideMode.ElideRight, 280).replace("&", "&&")
                 action = self.bookmarks_menu.addAction(menu_label)
-                action.setToolTip(f"{title}\n{url_str}")
+                action.setToolTip(plain_tooltip(f"{title}\n{url_str}"))
                 action.triggered.connect(lambda checked=False, u=url_str: self.open_web_url(u))
 
                 remove_action = self.remove_bookmark_menu.addAction(menu_label)
@@ -1793,7 +2271,7 @@ class MiniBrowser(QMainWindow):
 
                 button = BookmarkButton(lambda u=url_str: self.create_tab(u, switch=False), self.bookmarks_bar)
                 button.setText(metrics.elidedText(title, Qt.TextElideMode.ElideRight, 150).replace("&", "&&"))
-                button.setToolTip(f"{title}\n{url_str}")
+                button.setToolTip(plain_tooltip(f"{title}\n{url_str}"))
                 button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 button.clicked.connect(lambda checked=False, u=url_str: self.open_web_url(u))
                 button.customContextMenuRequested.connect(
@@ -1803,7 +2281,7 @@ class MiniBrowser(QMainWindow):
             self.bookmarks_menu.addSeparator()
             self.bookmarks_menu.addMenu(self.remove_bookmark_menu)
 
-        self.bookmarks_bar.setVisible(self.bookmarks_bar_visible and bool(self.bookmarks))
+        self.sync_bookmarks_bar()
         self.update_bookmark_button()
 
     def set_current_page_as_home(self):
@@ -1858,6 +2336,7 @@ def main(argv=None):
     QApplication.setApplicationVersion(APP_VERSION)
     app.setWindowIcon(QIcon(resource_path(*APP_ICON_RELATIVE_PATH)))
     app.setStyleSheet(APP_STYLESHEET)
+    sys.excepthook = report_unhandled_error
 
     instance = None
     relay = None

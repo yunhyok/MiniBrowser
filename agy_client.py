@@ -9,6 +9,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from agy_files import checked_path
 from agy_transport import AcpTransport
+from app_version import APP_VERSION
 
 CHANGED_FOLDER = "작업 폴더가 바뀌었거나 접근할 수 없습니다. 위치를 확인한 후 다시 여세요."
 
@@ -274,7 +275,7 @@ class AcpClient(RpcClient):
     def _init(self):
         self.request("initialize", {
             "protocolVersion": 1, "clientCapabilities": {},
-            "clientInfo": {"name": "MiniBrowser", "version": "0.6.0"},
+            "clientInfo": {"name": "MiniBrowser", "version": APP_VERSION},
         }, self._initialized, self._fail)
 
     def _initialized(self, data):
