@@ -1,4 +1,4 @@
-# MiniBrowser 0.7.0
+# MiniBrowser 0.7.1
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
@@ -53,7 +53,7 @@ On Windows, install both MiniBrowser and [Toggle External Connection 0.4.1 or la
 
 Run **MiniBrowserSetup.exe** and follow the Korean or English wizard. Choose all users or just your Windows account, then select the destination folder. To use the portable package, follow these steps.
 
-1. Extract **MiniBrowser-0.7.0-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.7.1-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe` with `_internal` beside it.
 
 Ordinary tabs use Qt WebEngine. Only one MiniBrowser process can own a profile at a time. Close older versions before starting the portable build.
@@ -111,6 +111,7 @@ The native tab starts in `antigravity_tab.py`. The `agy_*.py` modules handle wor
 - `build_installer.ps1`: rebuilds the app and creates `dist\MiniBrowserSetup.exe`
 - `installer\MiniBrowser.iss`: native Inno Setup wizard, shortcuts, upgrades and uninstaller
 - `tools\verify_installer.ps1`: isolated install, upgrade and uninstall validation
+- `scripts\test-packaged-start.ps1`: starts the packaged program once and checks that it shows a page and closes cleanly
 
 Build outputs are generated under `build\` and `dist\`.
 
@@ -134,6 +135,7 @@ Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) on the build computer,
 
 ```powershell
 .\build_installer.ps1
+.\scripts\test-packaged-start.ps1 -App dist\MiniBrowser\MiniBrowser.exe
 .venv\Scripts\python.exe -m unittest -v
 .\tools\verify_installer.ps1 -ISCC "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
 ```
@@ -144,11 +146,13 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build creates `dist\MiniBrowser-0.7.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
+The same build creates `dist\MiniBrowser-0.7.1-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
 
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 
-To publish a release, change `app_version.py`, add `docs/release-notes/v<version>.md` and run the **Installer release** workflow with the tag `v<version>`. The first line of that file is the release title and the rest is the description. The workflow tests, builds and verifies the installer, then creates the tag and the release. Clear **publish** to build and verify without releasing.
+The start check runs the packaged `MiniBrowser.exe` with a temporary data folder and a local test page. It waits until the window title shows that page and this version, closes the window, and expects the program to end without an error and without an `error.log`. Your own profile and settings are not used, and a MiniBrowser that is already running is left alone.
+
+To publish a release, change `app_version.py`, add `docs/release-notes/v<version>.md` and run the **Installer release** workflow with the tag `v<version>`. The first line of that file is the release title and the rest is the description. The workflow runs the tests, builds the program, starts it once and verifies the installer. Only then does it create the tag and the release. Clear **publish** to build and verify without releasing.
 
 `-SkipAppBuild` can reuse a previously built application. Packaging rejects an old output folder containing `runtime`; rebuild normally to create a clean package.
 

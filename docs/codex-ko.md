@@ -1,4 +1,4 @@
-# 01 / MiniBrowser 0.7.0 - ChatGPT와 Codex 열기
+# 01 / MiniBrowser 0.7.1 - ChatGPT와 Codex 열기
 
 | 원하는 작업 | 상단 버튼 | 단축키 |
 |:---:|:---:|:---:|
