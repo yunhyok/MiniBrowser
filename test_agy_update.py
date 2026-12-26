@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import QApplication, QMenu
 import agy_update
 from agy_update import UpdateDialog, UpdateMonitor, clean, newer, version_of
 from antigravity_tab import AntigravityTab
-from test_agy_client import make_client
+from test_agy_client import CAPS, CONFIG, make_client
 
 REAL_FETCH = UpdateMonitor._fetch
 # Answers --version from a file beside it. update follows how.txt: fail, wait, or write a new answer.
@@ -209,7 +209,7 @@ class UpdateTests(unittest.TestCase):
     def test_update_runs_the_cli_updater_and_reports_the_version_installed_afterwards(self):
         dialog = self.dialog()
         self.assertEqual((dialog.installed.full, dialog.latest.full, dialog.where.full), ("1.6.1", "1.6.5", str(self.cli)))
-        self.assertIn("새 버전 1.6.5", dialog.state.text())
+        self.assertEqual(dialog.state.text(), "새 버전이 나왔습니다: 1.6.5")
         self.assertEqual((dialog.start.objectName(), dialog.start.isEnabled(), dialog.log.isVisible()), ("Primary", True, False))
         self.assertEqual(self.launches, [("--version",)])
         dialog.start.click()
@@ -231,7 +231,7 @@ class UpdateTests(unittest.TestCase):
         self.published = "1.7.0"
         dialog.tab.show_update()
         self.wait_for(lambda: not dialog.monitor.busy)
-        self.assertIn("새 버전 1.7.0", dialog.state.text())
+        self.assertEqual(dialog.state.text(), "새 버전이 나왔습니다: 1.7.0")
 
     def test_update_that_changes_nothing_fails_or_breaks_the_cli_is_reported_as_such(self):
         dialog = self.dialog()
@@ -296,6 +296,43 @@ class UpdateTests(unittest.TestCase):
         tab.shutdown()
         self.assertEqual(dialog.process.state(), QProcess.ProcessState.NotRunning)
         self.assertFalse(dialog.running or dialog.isVisible() or dialog.timer.isActive())
+
+    def test_version_named_by_a_connected_conversation_stands_in_only_while_the_cli_does_not_answer(self):
+        self.enterContext(patch("antigravity_tab.confirm", return_value=True))
+        self.enterContext(patch("agy_usage.find_agy", return_value=""))
+        self.installed("no version here")
+        tab = self.tab(client_factory=make_client)
+        dialog = self.dialog(tab)
+        updates = tab.updates
+        self.assertEqual((updates.current, updates.available, dialog.installed.full), ("", False, "확인할 수 없음"))
+        self.assertIn("버전을 알려 주지 않았습니다", dialog.state.text())
+        work = self.folder / "work"
+        work.mkdir()
+        tab.open_project(str(work))
+        self.assertEqual(updates.hint, "")
+        wire = tab.current().client.wire
+        wire.reply("initialize", dict(CAPS, agentInfo={"version": "1.6.1-nightly"}))
+        wire.reply("session/list", {"sessions": []})
+        wire.reply("session/new", {"sessionId": "one", "configOptions": CONFIG})
+        self.app.processEvents()
+        self.assertEqual((updates.hint, updates.installed, updates.available), ("1.6.1", "", True))
+        self.assertEqual((tab.update_chip.isHidden(), tab.update_chip.text()), (False, "업데이트 1.6.5"))
+        self.assertEqual(tab.update_link.text(), "CLI 1.6.1 → 1.6.5 업데이트")
+        dialog.check_now()
+        self.wait_for(lambda: not updates.busy)
+        self.assertEqual((dialog.installed.full, dialog.state.text()),
+                         ("1.6.1   ·   연결된 대화 기준", "새 버전이 나왔습니다: 1.6.5"))
+        # What a conversation named when it connected says nothing about the installation after an update.
+        self.how("same")
+        self.assertIn("결과는 확인하지 못했습니다", self.update(dialog))
+        self.assertEqual(dialog.state.objectName(), "Caption")
+        self.how("fail")
+        self.assertIn("종료 코드 3", self.update(dialog))
+        self.how("to agy version 1.6.5\n")
+        self.assertEqual(self.update(dialog), "이미 최신 버전입니다. 설치된 버전 1.6.5")
+        self.assertEqual((updates.hint, updates.current, updates.available), ("1.6.1", "1.6.5", False))
+        self.assertTrue(tab.update_chip.isHidden())
+        self.assertEqual(dialog.installed.full, "1.6.5")
 
     def test_tab_offers_the_update_where_it_is_seen_and_checks_by_itself_only_if_allowed(self):
         self.enterContext(patch("agy_usage.find_agy", return_value=""))

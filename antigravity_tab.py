@@ -25,7 +25,7 @@ from agy_files import checked_path
 from agy_sidebar import ProjectSidebar
 from agy_state import read_layout, save_layout, write_file
 from agy_transport import find_agy
-from agy_update import UpdateDialog, UpdateMonitor
+from agy_update import UpdateDialog, UpdateMonitor, order, version_of
 from agy_usage import LOW, QuotaMonitor, UsageDialog, brief, tightest
 from agy_widgets import (
     STYLE,
@@ -529,7 +529,10 @@ class AntigravityTab(QWidget):
                                 if overall else "사용량 확인")
         self.usage_link.setToolTip(tip)
         updates = self.updates
-        installed, latest = updates.installed, updates.latest
+        # A connected CLI names its version. The newest one named stands in while --version tells nothing.
+        named = [version_of(project.client.version.encode()) for project in self.projects if project.client]
+        updates.hint = max(filter(None, named), key=order, default="")
+        installed, latest = updates.current, updates.latest
         self.update_chip.setVisible(updates.available)
         self.update_chip.setText(f"업데이트 {latest}")
         self.update_chip.setToolButtonStyle(beside)

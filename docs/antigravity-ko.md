@@ -89,7 +89,7 @@
 
 예시 화면. 새 버전이 없어도 **업데이트**를 누르면 CLI가 직접 새 버전을 확인함.
 
-- **확인 방법**  설치된 버전은 `agy --version`, 최신 버전은 Google 공개 저장소의 `https://storage.googleapis.com/antigravity-public/antigravity-cli/latest`가 답하는 한 줄. Google 문서에 안내된 주소는 아니므로 응답이 달라지면 **최신 버전을 확인하지 못했습니다**로 표시. 이 요청에는 쿠키와 계정·프로젝트 정보가 포함되지 않음. 자동 확인은 설치를 바꾸지 않음.
+- **확인 방법**  설치된 버전은 `agy --version`, 최신 버전은 Google 공개 저장소의 `https://storage.googleapis.com/antigravity-public/antigravity-cli/latest`가 답하는 한 줄. Google 문서에 안내된 주소는 아니므로 응답이 달라지면 **최신 버전을 확인하지 못했습니다**로 표시. 이 요청에는 쿠키와 계정·프로젝트 정보가 포함되지 않음. 자동 확인은 설치를 바꾸지 않음. CLI가 `agy --version`에 버전을 답하지 않으면 연결된 대화가 알려 준 버전으로 비교하고 **연결된 대화 기준**으로 표시.
 - **진행 중인 작업**  실행 중인 작업이 있으면 업데이트 전에 확인. 업데이트 중에는 창을 닫을 수 없으며 10분이 지나면 중단. 탭이나 MiniBrowser를 닫을 때도 확인 후 중단.
 - **보안 프로그램·외부 연결 차단**  최신 버전 주소가 막히면 새 버전 알림은 나오지 않고 업데이트 창에 **최신 버전을 확인하지 못했습니다** 표시. 내려받기나 새 실행 파일이 막히면 종료 코드와 출력, 또는 **CLI가 버전을 알려 주지 않습니다** 표시. 설치 폴더에 쓸 권한이 없으면 PowerShell에서 `agy update`를 직접 실행할 것.
 - **CLI 자체 업데이트**  CLI는 사용 중 백그라운드에서 스스로 업데이트하기도 함. 끄는 방법과 잠금 파일은 [Google의 CLI 문제 해결 안내](https://antigravity.google/docs/cli/troubleshooting/) 참고. MiniBrowser의 버튼은 그 기능과 별개로 원하는 때에 `agy update`를 실행하는 수단.

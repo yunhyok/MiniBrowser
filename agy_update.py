@@ -26,8 +26,12 @@ def version_of(raw):
     return match[0].decode("ascii") if match else ""
 
 
+def order(version):
+    return tuple(map(int, version.split(".")))
+
+
 def newer(version, than):
-    return tuple(map(int, version.split("."))) > tuple(map(int, than.split(".")))
+    return order(version) > order(than)
 
 
 def clean(raw):
@@ -44,6 +48,7 @@ class UpdateMonitor(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.path = self.installed = self.latest = ""
+        self.hint = ""          # the version a connected conversation named, for a CLI that does not answer --version
         self.reached = False    # whether the last check could read the published version
         self.checked = None
         self.busy = False
@@ -69,8 +74,12 @@ class UpdateMonitor(QObject):
         self.every.timeout.connect(self.check)
 
     @property
+    def current(self):
+        return self.installed or self.hint
+
+    @property
     def available(self):
-        return bool(self.installed and self.latest and newer(self.latest, self.installed))
+        return bool(self.current and self.latest and newer(self.latest, self.current))
 
     def wake(self):
         """Check once when the tab first comes into view, then four times a day while the tab stays open."""
@@ -257,7 +266,8 @@ class UpdateDialog(QDialog):
     def render(self):
         monitor = self.monitor
         waiting = "확인 중…" if monitor.busy else "확인할 수 없음"
-        self.installed.setText(monitor.installed or (waiting if monitor.path or monitor.busy else "CLI 없음"))
+        named = monitor.installed or (monitor.hint and f"{monitor.hint}   ·   연결된 대화 기준")
+        self.installed.setText(named or (waiting if monitor.path or monitor.busy else "CLI 없음"))
         self.latest.setText(monitor.latest or waiting)
         self.where.setText(monitor.path or "찾지 못함")
         if self.running:
@@ -268,11 +278,11 @@ class UpdateDialog(QDialog):
             message, style = "버전을 확인하고 있습니다…", "Caption"
         elif not monitor.path:
             message, style = "Antigravity CLI를 찾지 못했습니다. 공식 CLI를 설치한 뒤 지금 확인을 누르세요.", "Warning"
-        elif not monitor.installed:
+        elif not monitor.current:
             message, style = ("CLI가 버전을 알려 주지 않았습니다. 설치 상태와 실행 권한, 보안 프로그램의 차단 여부를 "
                               "확인하세요."), "Warning"
         elif monitor.available:
-            message, style = f"새 버전 {monitor.latest}을 설치할 수 있습니다.", "Blue"
+            message, style = f"새 버전이 나왔습니다: {monitor.latest}", "Blue"
         elif not monitor.reached:
             message, style = ("최신 버전을 확인하지 못했습니다. 네트워크 연결을 확인하세요. 업데이트를 누르면 CLI가 직접 "
                               "새 버전을 확인합니다."), "Caption"
@@ -363,7 +373,7 @@ class UpdateDialog(QDialog):
         self.before = None
         if self.failure:
             self.result = self.failure, "Warning"
-        elif not after:
+        elif before and not after:
             self.result = ("업데이트 명령이 끝난 뒤 CLI가 버전을 알려 주지 않습니다. 보안 프로그램이 새 실행 파일을 막았는지 "
                            "확인하세요. 계속 실행되지 않으면 Google의 공식 설치 스크립트로 다시 설치하세요."), "Warning"
         elif before and newer(after, before):
@@ -372,6 +382,10 @@ class UpdateDialog(QDialog):
         elif code:
             self.result = (f"업데이트하지 못했습니다(종료 코드 {code}). 아래 출력과 네트워크 연결, 보안 프로그램의 차단 여부를 "
                            "확인하세요. 설치 폴더에 쓸 권한이 없으면 PowerShell에서 agy update를 직접 실행하세요."), "Warning"
+        elif not after:
+            # This CLI did not name its version before the update either.
+            self.result = ("업데이트 명령이 끝났습니다. CLI가 버전을 알려 주지 않아 결과는 확인하지 못했습니다. 아래 출력을 "
+                           "확인하세요. 대화를 다시 연결하면 왼쪽 아래에 연결된 CLI의 버전이 표시됩니다."), "Caption"
         elif self.monitor.available:
             self.result = (f"업데이트 명령은 끝났지만 설치된 버전은 {after} 그대로입니다. 아래 출력을 확인하세요."), "Warning"
         elif self.monitor.reached:
