@@ -14,7 +14,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
 
 import agy_update
-from agy_update import UpdateDialog, UpdateMonitor, clean, newer, version_of
+from agy_update import UpdateDialog, UpdateMonitor, clean, manifest_platform, newer, offered, version_of
 from antigravity_tab import AntigravityTab
 from test_agy_client import CAPS, CONFIG, make_client
 
@@ -41,10 +41,13 @@ elif command == "update":
     if how.startswith("to "):
         state.write_text(how[3:])
 """
+OFFER = b'{\n  "version": "1.6.5",\n  "url": "https://example.invalid/cli.exe",\n  "sha512": "00ff"\n}\n'
 PAGES = {
-    "/latest": (200, b"1.6.5\n"), "/prefixed": (200, b" v1.7.0 "), "/missing": (404, b"1.9.9"),
-    "/moved": (302, b"1.9.9"), "/long": (200, b"1.9.9" + b" " * 9000), "/page": (200, b"<html>1.9.9</html>"),
-    "/two": (200, b"1.9.9\n2.0.0"),
+    "/manifests/here.json": (200, OFFER), "/manifests/missing.json": (404, OFFER),
+    "/manifests/moved.json": (302, OFFER), "/manifests/long.json": (200, OFFER + b" " * 9000),
+    "/manifests/page.json": (200, b"<html>1.9.9</html>"), "/manifests/bare.json": (200, b"1.9.9\n"),
+    "/manifests/list.json": (200, b'["1.9.9"]'), "/manifests/number.json": (200, b'{"version": 1.9}'),
+    "/manifests/words.json": (200, b'{"version": "1.9.9 beta"}'), "/manifests/none.json": (200, b"{}"),
 }
 
 
@@ -53,7 +56,7 @@ class Latest(BaseHTTPRequestHandler):
         status, body = PAGES[self.path]
         self.send_response(status)
         if status == 302:
-            self.send_header("Location", "/latest")
+            self.send_header("Location", "/manifests/here.json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -164,17 +167,31 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(monitor.process.state(), QProcess.ProcessState.NotRunning)
         self.assertFalse(monitor.deadline.isActive() or monitor.every.isActive() or monitor.soon.isActive())
 
-    def test_published_version_is_one_short_line_from_the_address_itself(self):
+    def test_offered_version_is_the_one_in_the_manifest_that_the_cli_updater_reads(self):
+        # The address is the one in Google's install script, with that script's name for this computer.
+        self.assertTrue(agy_update.MANIFEST_URL.startswith("https://antigravity-cli-auto-updater-"))
+        self.assertTrue(agy_update.MANIFEST_URL.endswith(".run.app/manifests/{platform}.json"))
+        for system, machine, name in (("win32", "AMD64", "windows_amd64"), ("win32", "ARM64", "windows_arm64"),
+                                      ("linux", "x86_64", "linux_amd64"), ("linux", "aarch64", "linux_arm64"),
+                                      ("darwin", "arm64", "darwin_arm64"), ("darwin", "x86_64", "darwin_amd64")):
+            with patch.object(sys, "platform", system), patch.object(agy_update.platform, "machine", return_value=machine):
+                self.assertEqual(manifest_platform(), name)
+        self.assertEqual(offered(OFFER), "1.6.5")
+        for body in (b"", b"1.6.5", b'"1.6.5"', b'{"version": "v1.6.5"}', b'{"version": "1.6"}', b'{"version": null}',
+                     b'{"Version": "1.6.5"}', b'{"version": "\xd9\xa1.6.5"}', b"\xff\xfe", b"[" * 3000,
+                     b'{"version": "1.6.5"}' + b" " * 4096):
+            self.assertEqual(offered(body), "", body[:40])
         server = ThreadingHTTPServer(("127.0.0.1", 0), Latest)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        for page, expected in (("/latest", "1.6.5"), ("/prefixed", "1.7.0"), ("/missing", ""), ("/moved", ""),
-                               ("/long", ""), ("/page", ""), ("/two", "")):
+        address = f"http://127.0.0.1:{server.server_address[1]}/manifests/{{platform}}.json"
+        for page, expected in (("here", "1.6.5"), ("missing", ""), ("moved", ""), ("long", ""), ("page", ""),
+                               ("bare", ""), ("list", ""), ("number", ""), ("words", ""), ("none", "")):
             monitor = self.monitor()
             monitor.net.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
-            address = f"http://127.0.0.1:{server.server_address[1]}{page}"
-            with patch.object(agy_update, "LATEST_URL", address), patch.object(UpdateMonitor, "_fetch", REAL_FETCH):
+            with patch.object(agy_update, "MANIFEST_URL", address), patch.object(UpdateMonitor, "_fetch", REAL_FETCH), \
+                    patch.object(agy_update, "manifest_platform", return_value=page):
                 self.assertEqual(self.checked(monitor)[1], expected, page)
             self.assertEqual(monitor.reached, bool(expected), page)
         # Nothing answers at this address any more.
@@ -182,7 +199,7 @@ class UpdateTests(unittest.TestCase):
         server.server_close()
         monitor = self.monitor()
         monitor.net.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
-        with patch.object(agy_update, "LATEST_URL", address), patch.object(UpdateMonitor, "_fetch", REAL_FETCH):
+        with patch.object(agy_update, "MANIFEST_URL", address), patch.object(UpdateMonitor, "_fetch", REAL_FETCH):
             self.assertEqual(self.checked(monitor), ("1.6.1", "", False))
 
     def tab(self, **options):

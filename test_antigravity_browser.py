@@ -190,7 +190,7 @@ class AntigravityBrowserTests(BrowserFixture):
         win.active_downloads = [Mock(), Mock()]
         self.addCleanup(win.active_downloads.clear)
         win.refresh_download_button()
-        for width in (540, 455, 420, 360, 320, 640, 1120):
+        for width in (540, 495, 420, 360, 320, 640, 1120):
             with self.subTest(width=width):
                 win.resize(width, 514)
                 self.app.processEvents()
@@ -206,7 +206,9 @@ class AntigravityBrowserTests(BrowserFixture):
                 QTest.mouseClick(button, Qt.MouseButton.LeftButton)
                 self.assertIs(win.current_browser(), self.web)
                 self.assertEqual(win.tabs.count(), 2)
-        self.assertEqual(button.toolButtonStyle(), Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        # Only the downloads button spells its name out again once there is room. A launcher stays a mark.
+        self.assertEqual(button.toolButtonStyle(), Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.assertEqual(win.downloads_button.toolButtonStyle(), Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.assertTrue(win.downloads_button.isVisible())
 
     def test_return_to_recent_web_after_drag_close_and_background_tab(self):
