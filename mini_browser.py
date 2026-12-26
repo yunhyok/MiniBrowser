@@ -1561,7 +1561,10 @@ class MiniBrowser(QMainWindow):
         if index >= 0:
             service = web_service(browser.url())
             browser.setProperty("service", service)
-            text = service_tab_title(service, title) if service else title or "New Tab"
+            # Until a page names itself, the engine gives its address without the scheme as the title.
+            address = browser.url().toString()
+            named = "" if title in (address, address.partition("://")[2]) else title
+            text = service_tab_title(service, named) if service else title or "New Tab"
             # The tab bar treats "&" as a keyboard mnemonic and the tooltip treats tags as HTML.
             self.tabs.setTabText(index, text.replace("&", "&&"))
             self.tabs.setTabToolTip(index, plain_tooltip(title or text))

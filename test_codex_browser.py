@@ -179,6 +179,10 @@ class CodexBrowserTests(BrowserFixture):
             ("https://claude.ai/new", "Claude", "Claude", "Claude"),
             ("https://chatgpt.com/c/1", "A & B", "ChatGPT · A && B", "ChatGPT"),
             ("https://chatgpt.com/", "", "ChatGPT", "ChatGPT"),
+            # While a page loads, the engine reports its address as the title.
+            ("https://claude.ai/chat/1?q=1", "claude.ai/chat/1?q=1", "Claude", "Claude"),
+            ("https://chatgpt.com/", "https://chatgpt.com/", "ChatGPT", "ChatGPT"),
+            ("https://example.org/a", "example.org/a", "example.org/a", ""),
             # Another site may call its page anything. It gets neither the name in front nor the mark.
             ("https://claude.ai.example.org/", "Claude", "Claude", ""),
             ("https://example.org/", "휴가 일정 - Claude", "휴가 일정 - Claude", ""),
