@@ -1,14 +1,18 @@
-# 01 / MiniBrowser 0.8.0 - ChatGPT와 Codex 열기
+# 01 / MiniBrowser 0.9.0 - ChatGPT·Claude와 Codex 열기
 
 | 원하는 작업 | 상단 버튼 | 단축키 |
 |:---:|:---:|:---:|
-| 웹에서 질문·대화 | ChatGPT | `Ctrl+Shift+G` |
-| 내 PC의 프로젝트 분석·수정 | Codex | `Ctrl+Shift+K` |
-| Antigravity 일반 대화·프로젝트 작업·사용량 확인 | [Antigravity](antigravity-ko.md) | `Ctrl+Shift+A` |
+| 웹에서 질문·대화 | <img src="../assets/logos/chatgpt.png" width="20" alt=""> ChatGPT | `Ctrl+Shift+G` |
+| 웹에서 질문·대화 | <img src="../assets/logos/claude.png" width="20" alt=""> Claude | `Ctrl+Shift+L` |
+| 내 PC의 프로젝트 분석·수정 | <img src="../assets/logos/codex.png" width="20" alt=""> Codex | `Ctrl+Shift+K` |
+| Antigravity 일반 대화·프로젝트 작업·사용량 확인 | <img src="../assets/logos/antigravity.png" width="20" alt=""> [Antigravity](antigravity-ko.md) | `Ctrl+Shift+A` |
 
+- **상단 버튼은 각 서비스의 로고로 표시.** 마우스를 올리면 이름과 단축키 확인 가능. **File** 메뉴에는 이름으로 표시.
 - **ChatGPT** 선택 시 [공식 웹사이트](https://chatgpt.com/) 열기. 이미 열려 있으면 최근에 사용한 ChatGPT 탭으로 이동. 웹 탭의 로그인과 CLI 로그인은 별도 관리.
+- **Claude** 선택 시 [공식 웹사이트](https://claude.ai/) 열기. 이미 열려 있으면 최근에 사용한 Claude 탭으로 이동. 일반 웹 페이지이므로 로그인과 기능은 사이트가 제공하는 그대로.
+- **탭에는 로고와 서비스 이름을 함께 표시.** 예: **Claude · 주간 보고**, **Codex**, **Antigravity · 승인 1**. 웹 탭은 주소가 정확히 `https://chatgpt.com` 또는 `https://claude.ai`일 때만 해당. 다른 사이트로 이동하면 그 사이트의 아이콘과 제목으로 복귀.
 - **Codex** 또는 **Antigravity**에서 같은 단축키를 한 번 더 누르면 직전 웹 탭으로 복귀. 다른 작업을 시작하려면 상단에서 원하는 탭 선택. 대화·초안·진행 중인 작업 유지.
-- 창이 좁을 때는 아이콘으로 표시. 아이콘에 마우스를 올리면 기능과 단축키 확인 가능.
+- **Codex**나 **Antigravity** 탭을 보는 동안 해당 버튼은 직전 웹 탭으로 돌아가는 지구본 아이콘으로 변경.
 
 <a id="ai-web"></a>
 ### 외부 연결 차단 중 AI 사용
@@ -44,7 +48,7 @@
 
 ![예제 프로젝트의 파일 수정 승인과 변경 비교](codex-review.png)
 
-그림 1. 예제 프로젝트로 재현한 Codex 승인 요청. 중앙의 변경 내용과 오른쪽 변경 탭에서 삭제 줄(−)과 추가 줄(+) 확인.
+그림 1. 예제 프로젝트로 재현한 Codex 승인 요청. 중앙의 변경 내용과 오른쪽 변경 탭에서 삭제 줄(−)과 추가 줄(+) 확인. 그림은 0.8.0에서 찍은 것으로, 0.9.0부터 오른쪽 위 버튼은 글자 없이 서비스 로고로, 탭 아이콘도 로고로 표시.
 
 - **이번만 허용**은 화면에 표시된 요청 한 건에만 적용. 명령은 샌드박스 밖에서 실행될 수 있으므로 명령과 작업 폴더를 확인할 것. 상시 허용 규칙 등록 기능 없음.
 - **거부**는 해당 요청 거절. **중지**는 진행 중인 작업에 중단 요청. 이미 저장된 변경은 유지됨.

@@ -19,8 +19,6 @@ from PyQt6.QtGui import (
     QIcon,
     QKeySequence,
     QPainter,
-    QPainterPath,
-    QPen,
     QPixmap,
 )
 from PyQt6.QtWebEngineCore import (
@@ -78,6 +76,9 @@ def resolve_default_download_dir():
 DEFAULT_DOWNLOAD_DIR = resolve_default_download_dir()
 START_URL = "https://www.google.com/"
 CHATGPT_URL = "https://chatgpt.com/"
+CLAUDE_URL = "https://claude.ai/"
+# Web services with a toolbar button: the name their tabs show and the only host that counts as theirs.
+WEB_SERVICES = (("ChatGPT", "chatgpt.com"), ("Claude", "claude.ai"))
 APP_NAME = "MiniBrowser"
 APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 APP_DATA_DIR = os.path.join(
@@ -91,6 +92,8 @@ ERROR_LOG_FILE = os.path.join(APP_DATA_DIR, "error.log")
 ERROR_LOG_LIMIT = 256 * 1024
 WEB_SCHEMES = {"http", "https", "file", "view-source", "about", "data", "blob"}
 APP_ICON_RELATIVE_PATH = ("assets", "minibrowser.ico")
+LAUNCHER_WIDTH = 36
+NARROW_LAUNCHER_WIDTH = 28
 DOWNLOAD_PATH_MARKERS = (
     "/api/desktop/",
 )
@@ -160,43 +163,20 @@ QToolButton#DownloadsButton[busy="true"] {
 }
 
 QToolBar QToolButton[launcher="true"] {
-    background-color: #edf4ff;
-    color: #1d4d89;
-    border: 1px solid #cddff8;
-    padding: 5px 6px;
-    font-weight: 600;
+    background-color: #ffffff;
+    border: 1px solid #d7dfeb;
+    padding: 5px;
 }
 
-QToolBar QToolButton#ChatGPTButton {
-    background-color: #eaf7f3;
-    color: #106354;
-    border-color: #c6e7dc;
+QToolBar QToolButton[launcher="true"]:hover {
+    background-color: #e6eefb;
 }
 
-QToolBar QToolButton#CodexButton {
-    background-color: #f2f4f8;
-    color: #30445e;
-    border-color: #d7dfeb;
-}
-
-QToolBar QToolButton#ChatGPTButton:hover {
-    background-color: #d6f0e7;
-}
-
-QToolBar QToolButton#CodexButton:hover,
-QToolBar QToolButton#AntigravityButton:hover {
-    background-color: #dceaff;
-}
-
-QToolBar QToolButton#ChatGPTButton:pressed,
-QToolBar QToolButton#CodexButton:pressed,
-QToolBar QToolButton#AntigravityButton:pressed {
+QToolBar QToolButton[launcher="true"]:pressed {
     background-color: #cadaf4;
 }
 
-QToolBar QToolButton#ChatGPTButton:focus,
-QToolBar QToolButton#CodexButton:focus,
-QToolBar QToolButton#AntigravityButton:focus {
+QToolBar QToolButton[launcher="true"]:focus {
     border-color: #386cb0;
 }
 
@@ -392,58 +372,9 @@ def toolbar_icon(glyph, fallback, color="#374151"):
     return QIcon(pixmap)
 
 
-def antigravity_icon(color="#3567ad"):
-    """Two vector sparkles drawn at high resolution for scaled displays."""
-    pixmap = QPixmap(60, 60)
-    pixmap.setDevicePixelRatio(3)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    for x, y, radius in ((8, 11.5, 7.5), (15.5, 4.5, 3.8)):
-        path = QPainterPath()
-        path.moveTo(x, y - radius)
-        shoulder = radius * 0.15
-        for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1)):
-            path.cubicTo(x + dy * shoulder, y - dx * shoulder,
-                         x + dx * shoulder, y + dy * shoulder,
-                         x + dx * radius, y + dy * radius)
-        painter.fillPath(path, QColor(color))
-    painter.end()
-    return QIcon(pixmap)
-
-
-def launcher_icon(*, code):
-    """A code prompt and a speech bubble, both drawn in a 20-point square."""
-    pixmap = QPixmap(60, 60)
-    pixmap.setDevicePixelRatio(3)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    color = QColor("#354f70" if code else "#11735d")
-    pen = QPen(color, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-    painter.setPen(pen)
-    path = QPainterPath()
-    if code:
-        path.moveTo(5.5, 5.5)
-        path.lineTo(1.5, 10)
-        path.lineTo(5.5, 14.5)
-        path.moveTo(14.5, 5.5)
-        path.lineTo(18.5, 10)
-        path.lineTo(14.5, 14.5)
-        path.moveTo(11.7, 3)
-        path.lineTo(8.3, 17)
-    else:
-        path.moveTo(5, 14.5)
-        path.cubicTo(0, 12, 0, 2, 10, 2)
-        path.cubicTo(21, 2, 21, 16, 10, 16)
-        path.lineTo(8, 16)
-        path.lineTo(4, 18)
-        path.closeSubpath()
-        painter.drawLine(7, 8, 13, 8)
-        painter.drawLine(7, 11, 11, 11)
-    painter.drawPath(path)
-    painter.end()
-    return QIcon(pixmap)
+def service_logo(name):
+    """A service's own mark. The 96-pixel picture stays sharp on displays scaled up to 400%."""
+    return QIcon(QPixmap(resource_path("assets", "logos", f"{name.lower()}.png")))
 
 
 def plain_tooltip(text):
@@ -493,10 +424,32 @@ def report_unhandled_error(kind, error, trace):
             window.show_status_message(f"{note} Restart MiniBrowser if something stops responding.", 10000)
 
 
-def is_chatgpt_url(url):
+def is_service_url(url, host):
     # Compare the entire authority, including any userinfo and non-standard port.
     return (url.isValid() and url.scheme() == "https"
-            and url.authority(QUrl.ComponentFormattingOption.FullyEncoded) in ("chatgpt.com", "chatgpt.com:443"))
+            and url.authority(QUrl.ComponentFormattingOption.FullyEncoded) in (host, host + ":443"))
+
+
+def is_chatgpt_url(url):
+    return is_service_url(url, "chatgpt.com")
+
+
+def is_claude_url(url):
+    return is_service_url(url, "claude.ai")
+
+
+def web_service(url):
+    """The name of the service whose own page this address is, or ""."""
+    return next((name for name, host in WEB_SERVICES if is_service_url(url, host)), "")
+
+
+def service_tab_title(name, title):
+    """The service's name, then what its page title says beyond that name."""
+    rest = title.strip()
+    for mark in (" - ", " | ", " · "):
+        if rest.casefold().endswith((mark + name).casefold()):
+            rest = rest[:-len(mark + name)].rstrip()
+    return name if not rest or rest.casefold() == name.casefold() else f"{name} · {rest}"
 
 
 def build_user_agent(default_ua):
@@ -1127,11 +1080,15 @@ class MiniBrowser(QMainWindow):
         self.new_tab_action.setToolTip("New tab (Ctrl+T)")
         self.new_tab_action.triggered.connect(lambda: self.create_tab(self.home_page))
 
-        self.agent_icon = antigravity_icon()
-        self.codex_icon = launcher_icon(code=True)
+        self.service_icons = {name: service_logo(name) for name in ("ChatGPT", "Claude", "Codex", "Antigravity")}
+        self.agent_icon = self.service_icons["Antigravity"]
+        self.codex_icon = self.service_icons["Codex"]
         self.web_icon = toolbar_icon("\ue774", QStyle.StandardPixmap.SP_ArrowBack, "#1d4d89")
         self.chatgpt_action = self.launcher_action(
-            launcher_icon(code=False), "ChatGPT", "Ctrl+Shift+G", self.open_chatgpt
+            self.service_icons["ChatGPT"], "ChatGPT", "Ctrl+Shift+G", self.open_chatgpt
+        )
+        self.claude_action = self.launcher_action(
+            self.service_icons["Claude"], "Claude", "Ctrl+Shift+L", self.open_claude
         )
         self.codex_action = self.launcher_action(
             self.codex_icon, "Codex", "Ctrl+Shift+K", lambda: self.switch_agent_web(codex=True)
@@ -1244,8 +1201,9 @@ class MiniBrowser(QMainWindow):
         self.addAction(self.downloads_action)
         self.refresh_download_button()
 
-        self._launcher_widths = {}
+        self.launchers = []
         self.chatgpt_button = self.add_launcher(navbar, self.chatgpt_action)
+        self.claude_button = self.add_launcher(navbar, self.claude_action)
         self.codex_button = self.add_launcher(navbar, self.codex_action)
         self.antigravity_button = self.add_launcher(navbar, self.antigravity_action)
 
@@ -1282,17 +1240,10 @@ class MiniBrowser(QMainWindow):
         button.setObjectName(action.text() + "Button")
         button.setProperty("launcher", True)
         button.setAccessibleName(f"Open {action.text()}")
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        button.setFixedHeight(36)
-        button.ensurePolished()
-        # Switching a local panel to its return-to-web label must not shift its neighbours.
-        metrics = button.fontMetrics()
-        extra = 0 if action is self.chatgpt_action else max(
-            0, metrics.horizontalAdvance("웹 탭으로") - metrics.horizontalAdvance(action.text())
-        )
-        width = button.sizeHint().width() + extra
-        self._launcher_widths[button] = width
-        button.setFixedWidth(width)
+        # The service's own mark stands for its name. The tooltip and the File menu spell the name out.
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        button.setFixedSize(LAUNCHER_WIDTH, 36)
+        self.launchers.append(button)
         return button
 
     def resizeEvent(self, event):
@@ -1303,28 +1254,27 @@ class MiniBrowser(QMainWindow):
         # Removing actions from the toolbar leaves their menus and shortcuts intact.
         width = event.size().width()
         for action, anchor, minimum in (
-            (self.home_action, self.url_widget, 370),
-            (self.bookmark_action, self.downloads_widget, 410),
+            (self.home_action, self.url_widget, 410),
+            (self.bookmark_action, self.downloads_widget, 450),
         ):
             if width < minimum and action in self.navbar.actions():
                 self.navbar.removeAction(action)
             elif width >= minimum and action not in self.navbar.actions():
                 self.navbar.insertAction(anchor, action)
                 self.navbar.widgetForAction(action).setFixedSize(34, 36)
-        self.downloads_widget.setVisible(width >= 460)
-        compact = width < sum(self._launcher_widths.values()) + 410
-        style = Qt.ToolButtonStyle.ToolButtonIconOnly if compact else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        for button, normal_width in self._launcher_widths.items():
-            if button.toolButtonStyle() != style:
-                button.setToolButtonStyle(style)
-                button.setFixedWidth(36 if compact else normal_width)
-        self.downloads_button.setToolButtonStyle(style)
-        self.url_bar.setMinimumWidth(64 if width < 410 else 84)
+        self.downloads_widget.setVisible(width >= 500)
+        self.downloads_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonIconOnly if width < 600 else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        # The four launchers at full width leave the address field no room in the smallest windows.
+        for button in self.launchers:
+            button.setFixedWidth(NARROW_LAUNCHER_WIDTH if width < 360 else LAUNCHER_WIDTH)
+        self.url_bar.setMinimumWidth(64 if width < 450 else 84)
 
     def create_menus(self):
         file_menu = self.menuBar().addMenu("File")
         file_menu.addAction(self.new_tab_action)
         file_menu.addAction(self.chatgpt_action)
+        file_menu.addAction(self.claude_action)
         file_menu.addAction(self.codex_action)
         file_menu.addAction(self.antigravity_action)
         file_menu.addAction(self.close_tab_action)
@@ -1405,6 +1355,9 @@ class MiniBrowser(QMainWindow):
     def open_chatgpt(self):
         # Reuse a conversation without navigating away, reloading or inspecting its contents.
         return self.focus_web_tab(self.previous_web_tab(is_chatgpt_url), CHATGPT_URL)
+
+    def open_claude(self):
+        return self.focus_web_tab(self.previous_web_tab(is_claude_url), CLAUDE_URL)
 
     def agent_panels(self):
         return tuple(panel for panel in (self.antigravity_tab, self.codex_tab) if panel is not None)
@@ -1598,20 +1551,27 @@ class MiniBrowser(QMainWindow):
         if browser is self.tabs.currentWidget():
             self.update_url(url)
             self.update_navigation_actions()
+        # Entering or leaving ChatGPT or Claude changes the tab's mark and name without a new title or icon.
+        if web_service(url) != (browser.property("service") or ""):
+            self.tab_title_changed(browser, browser.title())
+            self.tab_icon_changed(browser, browser.icon())
 
     def tab_title_changed(self, browser, title):
         index = self.tabs.indexOf(browser)
         if index >= 0:
+            service = web_service(browser.url())
+            browser.setProperty("service", service)
+            text = service_tab_title(service, title) if service else title or "New Tab"
             # The tab bar treats "&" as a keyboard mnemonic and the tooltip treats tags as HTML.
-            self.tabs.setTabText(index, (title or "New Tab").replace("&", "&&"))
-            self.tabs.setTabToolTip(index, plain_tooltip(title or "New Tab"))
+            self.tabs.setTabText(index, text.replace("&", "&&"))
+            self.tabs.setTabToolTip(index, plain_tooltip(title or text))
             if browser is self.tabs.currentWidget():
                 self.update_window_title(title)
 
     def tab_icon_changed(self, browser, icon):
         index = self.tabs.indexOf(browser)
         if index >= 0:
-            self.tabs.setTabIcon(index, icon)
+            self.tabs.setTabIcon(index, self.service_icons.get(web_service(browser.url()), icon))
 
     def tab_load_started(self, browser):
         browser.setProperty("is_loading", True)

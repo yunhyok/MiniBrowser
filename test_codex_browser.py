@@ -5,7 +5,8 @@ from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtTest import QTest
 
 import mini_browser as mb
@@ -29,6 +30,35 @@ class ChatGPTOriginTests(unittest.TestCase):
         ):
             with self.subTest(address=address):
                 self.assertFalse(mb.is_chatgpt_url(mb.QUrl(address)))
+
+
+class ServiceOriginTests(unittest.TestCase):
+    def test_a_tab_is_named_after_a_service_only_on_that_service_s_own_https_host(self):
+        for address, name in (("https://claude.ai/", "Claude"), ("https://CLAUDE.AI:443/chat/1?q=1#top", "Claude"),
+                              ("https://chatgpt.com/c/1", "ChatGPT")):
+            with self.subTest(address=address):
+                self.assertEqual(mb.web_service(mb.QUrl(address)), name)
+                self.assertEqual(mb.is_claude_url(mb.QUrl(address)), name == "Claude")
+        for address in (
+            "", "http://claude.ai", "https://claude.ai:8443", "https://claude.ai.", "https://claude.ai.example.org",
+            "https://www.claude.ai", "https://cl\u0430ude.ai", "https://claude.ai@example.org",
+            "https://user:pass@claude.ai", "https://example.org/#https://claude.ai/", "view-source:https://claude.ai/",
+            "file:///claude.ai", "data:text/plain,https://claude.ai",
+        ):
+            with self.subTest(address=address):
+                self.assertEqual(mb.web_service(mb.QUrl(address)), "")
+                self.assertFalse(mb.is_claude_url(mb.QUrl(address)))
+
+    def test_tab_name_puts_the_service_first_and_keeps_what_else_the_page_title_says(self):
+        for title, expected in (
+            ("", "Claude"), ("Claude", "Claude"), (" claude ", "Claude"), ("휴가 일정 - Claude", "Claude · 휴가 일정"),
+            ("휴가 일정 | Claude", "Claude · 휴가 일정"), ("A - B - Claude", "Claude · A - B"),
+            ("Claude Code 설정", "Claude · Claude Code 설정"), ("New chat", "Claude · New chat"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(mb.service_tab_title("Claude", title), expected)
+        self.assertEqual(mb.service_tab_title("ChatGPT", "ChatGPT"), "ChatGPT")
+        self.assertEqual(mb.service_tab_title("ChatGPT", "A & B"), "ChatGPT · A & B")
 
 
 class FakeCodex(FakePanel):
@@ -80,6 +110,104 @@ class CodexBrowserTests(BrowserFixture):
             self.assertIs(win.current_browser(), first)
             self.assertEqual(requests, ["https://chatgpt.com/"])
             panel.shutdown.assert_not_called()
+
+    def test_claude_opens_its_own_web_page_and_reuses_the_latest_conversation(self):
+        win = self.win
+        menu = win.menuBar().actions()[0].menu().actions()
+        self.assertEqual(menu.index(win.claude_action), menu.index(win.chatgpt_action) + 1)
+        self.assertEqual(win.claude_button.toolTip(), "Open Claude (Ctrl+Shift+L)")
+        self.assertEqual(win.claude_button.accessibleName(), "Open Claude")
+        set_url = mb.BrowserView.setUrl
+        requests = []
+
+        def local_navigation(view, url):
+            requests.append(url.toString())
+            set_url(view, mb.QUrl(self.url))
+
+        with patch.object(mb.BrowserView, "setUrl", local_navigation):
+            QTest.mouseClick(win.claude_button, Qt.MouseButton.LeftButton)
+            first = win.current_browser()
+            self.assertIsNot(first, self.web)
+            self.assertIs(first.page().profile(), win.profile)
+            self.assertEqual(requests, ["https://claude.ai/"])
+            self.assertIsNone(win.antigravity_tab)
+            self.assertIsNone(win.codex_tab)
+            self.enterContext(patch.object(first, "url", return_value=mb.QUrl("https://claude.ai/chat/first")))
+            # ChatGPT and Claude each return to their own tab only.
+            chat = win.open_chatgpt()
+            self.assertIsNot(chat, first)
+            self.enterContext(patch.object(chat, "url", return_value=mb.QUrl("https://chatgpt.com/c/1")))
+            panel = win.open_codex()
+            QTest.keyClick(panel.editor, Qt.Key.Key_L, CTRL_SHIFT)
+            self.assertIs(win.current_browser(), first)
+            win.chatgpt_action.trigger()
+            self.assertIs(win.current_browser(), chat)
+            win.claude_action.trigger()
+            self.assertIs(win.current_browser(), first)
+            self.assertEqual(requests, ["https://claude.ai/", "https://chatgpt.com/"])
+            win.close_tab(win.tabs.indexOf(first))
+            self.assertIsNot(win.open_claude(), chat)
+            self.assertEqual(requests[2:], ["https://claude.ai/"])
+            panel.shutdown.assert_not_called()
+
+    def test_launchers_show_each_service_s_mark_and_its_tabs_show_the_mark_with_the_name(self):
+        win = self.win
+        names = ("ChatGPT", "Claude", "Codex", "Antigravity")
+        buttons = (win.chatgpt_button, win.claude_button, win.codex_button, win.antigravity_button)
+        self.assertEqual(win.launchers, list(buttons))
+        self.assertEqual(len({win.service_icons[name].cacheKey() for name in names}), 4)
+        for name, button in zip(names, buttons, strict=True):
+            with self.subTest(name=name):
+                mark = win.service_icons[name]
+                # A missing picture would leave the button empty, because it shows no text.
+                self.assertEqual(mark.availableSizes(), [QSize(96, 96)])
+                self.assertEqual(button.objectName(), name + "Button")
+                self.assertEqual(button.toolButtonStyle(), Qt.ToolButtonStyle.ToolButtonIconOnly)
+                self.assertEqual(button.icon().cacheKey(), mark.cacheKey())
+                self.assertEqual((button.text(), button.accessibleName()), (name, f"Open {name}"))
+                self.assertIn(f"Open {name} (Ctrl+Shift+", button.toolTip())
+        for panel, name in ((win.open_antigravity(), "Antigravity"), (win.open_codex(), "Codex")):
+            index = win.tabs.indexOf(panel)
+            self.assertEqual(win.tabs.tabText(index), name)
+            self.assertEqual(win.tabs.tabIcon(index).cacheKey(), win.service_icons[name].cacheKey())
+        web, index = self.web, win.tabs.indexOf(self.web)
+        picture = QPixmap(8, 8)
+        picture.fill(Qt.GlobalColor.red)
+        favicon = QIcon(picture)
+        for address, title, text, name in (
+            ("https://claude.ai/chat/1", "휴가 일정 - Claude", "Claude · 휴가 일정", "Claude"),
+            ("https://claude.ai/new", "Claude", "Claude", "Claude"),
+            ("https://chatgpt.com/c/1", "A & B", "ChatGPT · A && B", "ChatGPT"),
+            ("https://chatgpt.com/", "", "ChatGPT", "ChatGPT"),
+            # Another site may call its page anything. It gets neither the name in front nor the mark.
+            ("https://claude.ai.example.org/", "Claude", "Claude", ""),
+            ("https://example.org/", "휴가 일정 - Claude", "휴가 일정 - Claude", ""),
+            ("https://example.org/", "", "New Tab", ""),
+        ):
+            with self.subTest(address=address, title=title), \
+                    patch.object(web, "url", return_value=mb.QUrl(address)):
+                win.tab_title_changed(web, title)
+                win.tab_icon_changed(web, favicon)
+                self.assertEqual(win.tabs.tabText(index), text)
+                self.assertEqual(win.tabs.tabToolTip(index), title or text)
+                expected = win.service_icons[name] if name else favicon
+                self.assertEqual(win.tabs.tabIcon(index).cacheKey(), expected.cacheKey())
+        # Moving on to another site in the same tab takes the name and the mark away again.
+        with patch.object(web, "url", return_value=mb.QUrl("https://claude.ai/new")):
+            win.tab_title_changed(web, "Claude")
+            win.tab_icon_changed(web, favicon)
+        left = mb.QUrl("https://example.org/")
+        with patch.multiple(web, url=Mock(return_value=left), title=Mock(return_value="Example"),
+                            icon=Mock(return_value=favicon)):
+            win.tab_url_changed(web, left)
+            self.assertEqual(win.tabs.tabText(index), "Example")
+            self.assertEqual(win.tabs.tabIcon(index).cacheKey(), favicon.cacheKey())
+        back = mb.QUrl("https://chatgpt.com/")
+        with patch.multiple(web, url=Mock(return_value=back), title=Mock(return_value="Example"),
+                            icon=Mock(return_value=favicon)):
+            win.tab_url_changed(web, back)
+            self.assertEqual(win.tabs.tabText(index), "ChatGPT · Example")
+            self.assertEqual(win.tabs.tabIcon(index).cacheKey(), win.service_icons["ChatGPT"].cacheKey())
 
     def test_shortcuts_switch_between_two_independent_local_panels_and_last_web_page(self):
         win = self.win
@@ -201,7 +329,7 @@ class CodexBrowserTests(BrowserFixture):
         self.assertEqual(win.tabs.count(), 4)
         agent.shutdown.assert_not_called()
 
-    def test_compact_toolbar_keeps_navigation_and_three_launchers_reachable(self):
+    def test_compact_toolbar_keeps_navigation_and_four_launchers_reachable(self):
         win = self.win
         win.active_downloads = [Mock(), Mock()]
         self.addCleanup(win.active_downloads.clear)
@@ -209,10 +337,10 @@ class CodexBrowserTests(BrowserFixture):
         agent, codex = win.open_antigravity(), win.open_codex()
         for _ in range(5):
             win.create_tab(load_default=False, switch=False)
-        widgets = (win.url_bar, win.chatgpt_button, win.codex_button, win.antigravity_button)
+        widgets = (win.url_bar, win.chatgpt_button, win.claude_button, win.codex_button, win.antigravity_button)
         # Windows clamps top-level windows to the logical monitor size at high DPI.
         available = win.screen().availableGeometry()
-        for requested in (320, 360, 370, 409, 410, 459, 460, 540, 640, 1150, 320):
+        for requested in (320, 359, 360, 409, 410, 449, 450, 499, 500, 540, 599, 600, 640, 1150, 320):
             width = min(requested, available.width() - 32)
             with self.subTest(width=width):
                 win.resize(width, min(450, available.height() - 48))

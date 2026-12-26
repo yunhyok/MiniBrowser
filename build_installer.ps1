@@ -41,6 +41,11 @@ try {
     if (Test-Path -LiteralPath (Join-Path $distApp "runtime")) {
         throw "The app contains an obsolete bundled browser. Rebuild without -SkipAppBuild."
     }
+    # A launcher button shows only its logo, so an app built without the pictures would have empty buttons.
+    foreach ($logo in Get-ChildItem -LiteralPath (Join-Path $root "assets\logos") -Filter *.png) {
+        $packed = Get-ChildItem -LiteralPath $distApp -Recurse -File -Filter $logo.Name | Where-Object { $_.Directory.Name -eq "logos" }
+        if (-not $packed -or $packed[0].Length -ne $logo.Length) { throw "The app was built without the logo $($logo.Name)." }
+    }
 
     Compress-Archive -Path (Join-Path $distApp "*") -DestinationPath $portable -Force
     & $ISCC /Qp "/DMyAppId=$MyAppId" "/DMyAppName=$MyAppName" `

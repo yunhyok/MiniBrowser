@@ -1,14 +1,17 @@
-# MiniBrowser 0.8.0
+# MiniBrowser 0.9.0
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
-## ChatGPT and Codex
+## ChatGPT, Claude and Codex
 
-| Shortcut | Action |
-| --- | --- |
-| **Ctrl+Shift+G** | Open [ChatGPT](https://chatgpt.com/) in a web tab or return to the most recently viewed ChatGPT tab. |
-| **Ctrl+Shift+K** | Open the native Codex tab. Press again to return to the last web page. |
-| **Ctrl+Shift+A** | Open the native Antigravity tab or return to the last web page. |
+| Button | Shortcut | Action |
+| :---: | --- | --- |
+| <img src="assets/logos/chatgpt.png" width="20" alt="ChatGPT"> | **Ctrl+Shift+G** | Open [ChatGPT](https://chatgpt.com/) in a web tab or return to the most recently viewed ChatGPT tab. |
+| <img src="assets/logos/claude.png" width="20" alt="Claude"> | **Ctrl+Shift+L** | Open [Claude](https://claude.ai/) in a web tab or return to the most recently viewed Claude tab. |
+| <img src="assets/logos/codex.png" width="20" alt="Codex"> | **Ctrl+Shift+K** | Open the native Codex tab. Press again to return to the last web page. |
+| <img src="assets/logos/antigravity.png" width="20" alt="Antigravity"> | **Ctrl+Shift+A** | Open the native Antigravity tab or return to the last web page. |
+
+Each toolbar button shows the service's logo. Its tooltip and the **File** menu give the name and shortcut. A tab of one of these services shows the logo followed by the name, for example **Claude · 주간 보고**. A web tab gets them only on the exact HTTPS host `chatgpt.com` or `claude.ai`. ChatGPT and Claude are ordinary web pages with their own sign-in, and MiniBrowser adds nothing to them. While the Codex or Antigravity tab is in view, its button turns into a globe that returns to the last web page.
 
 Select a trusted local folder in **Codex** to connect to the installed [Codex CLI](https://developers.openai.com/codex/cli/) via [app-server](https://developers.openai.com/codex/app-server/) over private standard input and output. Run `codex login` in PowerShell if needed. The CLI and ChatGPT website have separate sign-ins. The web page cannot invoke the local agent.
 
@@ -20,6 +23,8 @@ Select a trusted local folder in **Codex** to connect to the installed [Codex CL
 
 ![Codex tab showing a sample edit and one-time permission request](docs/codex-review.png)
 
+The picture was taken in 0.8.0. Since 0.9.0 the buttons at the top right show logos without text, and the tabs show the same logos.
+
 ## Antigravity
 
 Choose **Antigravity** in the toolbar or press **Ctrl+Shift+A**. Choose **프로젝트 없이 대화** to chat without selecting a project, or **프로젝트 폴더 열기** to work in a trusted local folder. Install the [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) separately and run `agy login` if needed. Web browsing works independently.
@@ -29,8 +34,8 @@ Choose **Antigravity** in the toolbar or press **Ctrl+Shift+A**. Choose **프로
 - After a normal exit, MiniBrowser reopens the Antigravity tab if you left it open. It restores your groups, selection, panel settings and unsent text. Select a conversation or **대화 이어가기** to reconnect. The CLI supplies saved messages. Attachments, running tasks and pending approvals are excluded.
 - General chats share a dedicated working folder at `%LOCALAPPDATA%\MiniBrowser\antigravity-chat`. It stays out of recent projects. Normal CLI permissions apply, including file changes and command execution.
 - **한도 N%** in the header is the tightest remaining limit of the model group that the selected model belongs to. While the tab is in view, MiniBrowser reads [account usage](https://antigravity.google/docs/cli/commands/usage/) with `agy usage --json` every 5 minutes and after each answer. Click it, or choose **사용량 확인**, to see each group's remaining share and the time until it resets. If a refresh fails, the last answer stays for up to 30 minutes and is marked as old. The context percentage below the editor measures the current conversation separately.
-- When the tab is first shown and every 6 hours after that, MiniBrowser compares `agy --version` with the newest version named at `https://storage.googleapis.com/antigravity-public/antigravity-cli/latest`, an address on Google's public storage that Google's documentation does not describe. A newer version adds an **업데이트** button to the header and the welcome screen. It runs [`agy update`](https://antigravity.google/docs/cli/reference/), then asks the CLI for its version again and reports whether it changed. Reconnect open conversations to use the new version. You can also run it at any time from **CLI 업데이트 확인**.
-- The version request carries no cookies and no account or project data. Neither feature needs the Antigravity desktop app. If your network or security software blocks the address, the download or the new executable, the window says what could not be done.
+- When the tab is first shown and every 6 hours after that, MiniBrowser compares `agy --version` with the version that the CLI's own updater offers for this computer. It reads that from `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json` (or the file for your platform), the address in [Google's install script](https://antigravity.google/cli/install.ps1), so the notice names the version that `agy update` installs. A newer version adds an **업데이트** button to the header and the welcome screen. It runs [`agy update`](https://antigravity.google/docs/cli/reference/), then asks the CLI for its version again and reports whether it changed. Reconnect open conversations to use the new version. You can also run it at any time from **CLI 업데이트 확인**.
+- The version request names your operating system and processor type in its address. It carries no cookies and no account or project data. Neither feature needs the Antigravity desktop app. If your network or security software blocks the address, the download or the new executable, the window says what could not be done.
 - Select any web tab in the same strip or press **Ctrl+Shift+A** again to return to the last web page. Drafts and active requests stay open. A search or address entered from Antigravity opens in a new web tab.
 - Fork a discussion, monitor background tasks and export messages to Markdown.
 - Choose the model, thinking level and mode offered by your account. Send additional instructions while a task runs, or stop the turn.
@@ -42,6 +47,10 @@ The CLI uses its own permissions, project hooks and signed-in account. Requests 
 [한국어 사용 안내 및 지원 범위](docs/antigravity-ko.md)
 
 ![General chats and two open projects in the Antigravity sidebar with sample conversations](docs/antigravity-sidebar.png)
+
+## Logos
+
+The pictures in `assets/logos` identify the services that the toolbar buttons open. ChatGPT and Codex are marks of OpenAI, Claude of Anthropic and Antigravity of Google. MiniBrowser is not affiliated with or endorsed by them. [assets/logos/NOTICE.md](assets/logos/NOTICE.md) lists where each picture comes from.
 
 ## Using AI services while external access is blocked
 
@@ -55,7 +64,7 @@ On Windows, install both MiniBrowser and [Toggle External Connection 0.4.1 or la
 
 Run **MiniBrowserSetup.exe** and follow the Korean or English wizard. Choose all users or just your Windows account, then select the destination folder. To use the portable package, follow these steps.
 
-1. Extract **MiniBrowser-0.8.0-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.9.0-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe` with `_internal` beside it.
 
 Ordinary tabs use Qt WebEngine. Only one MiniBrowser process can own a profile at a time. Close older versions before starting the portable build.
@@ -148,7 +157,7 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build creates `dist\MiniBrowser-0.8.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
+The same build creates `dist\MiniBrowser-0.9.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
 
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 

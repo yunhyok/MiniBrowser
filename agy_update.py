@@ -1,5 +1,8 @@
-"""Installed and published Antigravity CLI versions, and the CLI's own updater run on request."""
+"""The installed Antigravity CLI version, the one its updater offers, and that updater run on request."""
+import json
+import platform
 import re
+import sys
 from pathlib import Path
 
 from PyQt6.QtCore import QDateTime, QObject, QProcess, Qt, QTimer, QUrl, pyqtSignal
@@ -9,9 +12,11 @@ from PyQt6.QtWidgets import QDialog, QPlainTextEdit
 from agy_transport import START_ERROR, _child_environment, _launch, find_agy
 from agy_widgets import ElideLabel, box, button, confirm, frame, icon, label, restyle, row
 
-# Google's public storage answers with the newest CLI version as one line of text. Google's documentation does not
-# name this address, so any other answer only means that the newest version is unknown.
-LATEST_URL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/latest"
+# The address that Google's install script and the CLI's own updater read: one small JSON object for each platform,
+# whose "version" is what agy update installs. Google's storage can hold a newer build that is not offered here yet,
+# so a version read from anywhere else would announce an update that the CLI then declines.
+MANIFEST_URL = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json"
+MANIFEST_LIMIT = 4096
 CHECK_MS = 6 * 60 * 60 * 1000
 VERSION_MS = 10000
 UPDATE_MS = 10 * 60 * 1000
@@ -24,6 +29,22 @@ def version_of(raw):
     """The first x.y.z of a short answer such as "agy version 1.6.1"."""
     match = re.search(rb"(?<![\d.])" + _VERSION + rb"(?![\d.])", bytes(raw)[:512])
     return match[0].decode("ascii") if match else ""
+
+
+def manifest_platform():
+    """The name Google's install script gives this computer, such as windows_amd64."""
+    system = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
+    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
+    return f"{system}_{arch}"
+
+
+def offered(body):
+    """The version an updater manifest names, or "" for anything that is not such a manifest."""
+    try:
+        value = json.loads(body)["version"] if len(body) < MANIFEST_LIMIT else ""
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return ""
+    return value if isinstance(value, str) and re.fullmatch(_VERSION, value.encode()) else ""
 
 
 def order(version):
@@ -41,7 +62,7 @@ def clean(raw):
 
 
 class UpdateMonitor(QObject):
-    """Reads the installed and the published version. It never changes the installation."""
+    """Reads the installed version and the one the updater offers. It never changes the installation."""
 
     changed = pyqtSignal()
 
@@ -49,7 +70,7 @@ class UpdateMonitor(QObject):
         super().__init__(parent)
         self.path = self.installed = self.latest = ""
         self.hint = ""          # the version a connected conversation named, for a CLI that does not answer --version
-        self.reached = False    # whether the last check could read the published version
+        self.reached = False    # whether the last check could read the version the updater offers
         self.checked = None
         self.busy = False
         self._open = 0
@@ -132,7 +153,7 @@ class UpdateMonitor(QObject):
             self._part()
 
     def _fetch(self):
-        request = QNetworkRequest(QUrl(LATEST_URL))
+        request = QNetworkRequest(QUrl(MANIFEST_URL.format(platform=manifest_platform())))
         request.setTransferTimeout(15000)
         attribute = QNetworkRequest.Attribute
         request.setAttribute(attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
@@ -140,7 +161,7 @@ class UpdateMonitor(QObject):
         request.setAttribute(attribute.CookieLoadControlAttribute, QNetworkRequest.LoadControl.Manual)
         request.setAttribute(attribute.CookieSaveControlAttribute, QNetworkRequest.LoadControl.Manual)
         self.reply = self.net.get(request)
-        self.reply.setReadBufferSize(4096)
+        self.reply.setReadBufferSize(MANIFEST_LIMIT)
         self.reply.finished.connect(self._fetched)
 
     def _fetched(self):
@@ -149,10 +170,9 @@ class UpdateMonitor(QObject):
             return
         status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         good = reply.error() == QNetworkReply.NetworkError.NoError and status == 200
-        body = bytes(reply.read(65)) if good else b""
+        body = bytes(reply.read(MANIFEST_LIMIT)) if good else b""
         reply.deleteLater()
-        match = re.fullmatch(rb"\s*v?(" + _VERSION + rb")\s*", body) if len(body) < 65 else None
-        self._latest(match[1].decode("ascii") if match else "")
+        self._latest(offered(body))
 
     def _latest(self, value):
         # A check that cannot reach the address keeps the version an earlier check read.
