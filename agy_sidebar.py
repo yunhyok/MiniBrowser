@@ -43,7 +43,8 @@ class ProjectSidebar(QWidget):
         footer = row(space=4)
         self.status = ElideLabel("", "Quiet")
         footer.addWidget(self.status, 1)
-        footer.addWidget(tool("usage", "사용량 확인", tab.show_usage))
+        self.usage = tool("usage", "사용량 확인", tab.show_usage)
+        footer.addWidget(self.usage)
         layout.addLayout(footer)
         self.filter()
 

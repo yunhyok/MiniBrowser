@@ -1,4 +1,4 @@
-# MiniBrowser 0.7.1
+# MiniBrowser 0.8.0
 
 MiniBrowser is a small PyQt6 / Qt WebEngine browser utility.
 
@@ -28,7 +28,9 @@ Choose **Antigravity** in the toolbar or press **Ctrl+Shift+A**. Choose **프로
 - Use **프로젝트 추가** or **Ctrl+O** to keep several projects open. The sidebar groups general chats and conversations by project. Click a title to switch, **+** to start a chat in that group, or **Ctrl+Shift+F** to search across groups. Toggle the list with **Ctrl+B**.
 - After a normal exit, MiniBrowser reopens the Antigravity tab if you left it open. It restores your groups, selection, panel settings and unsent text. Select a conversation or **대화 이어가기** to reconnect. The CLI supplies saved messages. Attachments, running tasks and pending approvals are excluded.
 - General chats share a dedicated working folder at `%LOCALAPPDATA%\MiniBrowser\antigravity-chat`. It stays out of recent projects. Normal CLI permissions apply, including file changes and command execution.
-- Choose **사용량 확인** on the welcome screen or from the **…** menu to check [account usage](https://antigravity.google/docs/cli/commands/usage/) with `agy usage --json`. The dialog shows usage, remaining percentages and local reset times when available. The context percentage below the editor measures the current conversation separately.
+- **한도 N%** in the header is the tightest remaining limit of the model group that the selected model belongs to. While the tab is in view, MiniBrowser reads [account usage](https://antigravity.google/docs/cli/commands/usage/) with `agy usage --json` every 5 minutes and after each answer. Click it, or choose **사용량 확인**, to see each group's remaining share and the time until it resets. If a refresh fails, the last answer stays for up to 30 minutes and is marked as old. The context percentage below the editor measures the current conversation separately.
+- When the tab is first shown and every 6 hours after that, MiniBrowser compares `agy --version` with the newest version named at `https://storage.googleapis.com/antigravity-public/antigravity-cli/latest`, an address on Google's public storage that Google's documentation does not describe. A newer version adds an **업데이트** button to the header and the welcome screen. It runs [`agy update`](https://antigravity.google/docs/cli/reference/), then asks the CLI for its version again and reports whether it changed. Reconnect open conversations to use the new version. You can also run it at any time from **CLI 업데이트 확인**.
+- The version request carries no cookies and no account or project data. Neither feature needs the Antigravity desktop app. If your network or security software blocks the address, the download or the new executable, the window says what could not be done.
 - Select any web tab in the same strip or press **Ctrl+Shift+A** again to return to the last web page. Drafts and active requests stay open. A search or address entered from Antigravity opens in a new web tab.
 - Fork a discussion, monitor background tasks and export messages to Markdown.
 - Choose the model, thinking level and mode offered by your account. Send additional instructions while a task runs, or stop the turn.
@@ -46,14 +48,14 @@ The CLI uses its own permissions, project hooks and signed-in account. Requests 
 On Windows, install both MiniBrowser and [Toggle External Connection 0.4.1 or later](https://github.com/yunhyok/toggle-external-connection/releases/latest). Close old windows after saving your work, then open MiniBrowser normally. No change to your default browser is required.
 
 - In Toggle External Connection, save the **ChatGPT Web**, **Claude Web** or **Gemini Web** selections before enabling the block. Reload any disconnected tab. To change the selection, turn blocking off, save the changes and turn it back on. The same window picks up the new selection.
-- **Antigravity** and **Codex** tabs use the separate CLI selections. Ordinary websites remain subject to the network block. GitHub Web uses its own window from the tray.
+- **Antigravity** and **Codex** tabs use the separate CLI selections. The Antigravity tab reads the newest CLI version in a request of its own, which the block may stop. It then shows no update notice, and `agy update` can still be started from **CLI 업데이트 확인**. Ordinary websites remain subject to the network block. GitHub Web uses its own window from the tray.
 - The installed browser starts a local helper for AI destinations only. It reuses the normal profile and does not change system proxy settings. Automatic setup is skipped for explicit proxy settings, portable copies and unsupported installations. The tray shortcuts remain available for registered browsers.
 
 ## Install and run
 
 Run **MiniBrowserSetup.exe** and follow the Korean or English wizard. Choose all users or just your Windows account, then select the destination folder. To use the portable package, follow these steps.
 
-1. Extract **MiniBrowser-0.7.1-portable.zip** into a new writable folder.
+1. Extract **MiniBrowser-0.8.0-portable.zip** into a new writable folder.
 2. Run `MiniBrowser.exe` with `_internal` beside it.
 
 Ordinary tabs use Qt WebEngine. Only one MiniBrowser process can own a profile at a time. Close older versions before starting the portable build.
@@ -146,7 +148,7 @@ The installer is created at:
 dist\MiniBrowserSetup.exe
 ```
 
-The same build creates `dist\MiniBrowser-0.7.1-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
+The same build creates `dist\MiniBrowser-0.8.0-portable.zip` and `dist\MiniBrowser\MiniBrowser.exe`. The default all-user folder is `%ProgramFiles%\MiniBrowser`. Installation and removal preserve `%LOCALAPPDATA%\MiniBrowser`, including browser settings, the Qt profile and each native tab's recent projects.
 
 The verifier compiles the same installer with a unique test identity, installs in a temporary directory, checks the executable, registry and shortcut targets, confirms Chrome is absent, seeds an obsolete Chrome payload, upgrades to check its removal, then uninstalls. It also checks browser capabilities and quoted launch commands, removal of the test registration, and preservation of existing UserChoice associations. It leaves the actual MiniBrowser installation untouched. Installer logs remain in the reported temporary directory. GitHub Actions runs the unit tests and real Qt regression tests on Windows for every PR.
 

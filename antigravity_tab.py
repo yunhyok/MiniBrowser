@@ -25,7 +25,8 @@ from agy_files import checked_path
 from agy_sidebar import ProjectSidebar
 from agy_state import read_layout, save_layout, write_file
 from agy_transport import find_agy
-from agy_usage import UsageDialog
+from agy_update import UpdateDialog, UpdateMonitor, order, version_of
+from agy_usage import LOW, QuotaMonitor, UsageDialog, brief, tightest
 from agy_widgets import (
     STYLE,
     ElideLabel,
@@ -35,6 +36,7 @@ from agy_widgets import (
     frame,
     icon,
     label,
+    restyle,
     row,
     symbol,
     tool,
@@ -129,7 +131,12 @@ class AntigravityTab(QWidget):
         self.sessions = SessionIndex(self.state_path.with_suffix(".sessions.json"))
         self.client_factory = client_factory
         self.chat_dir = self.state_path.with_name("antigravity-chat") if self.provider == "Antigravity" else None
-        self.usage_dialog = None
+        # Only the Antigravity CLI reports account quota and is updated from here.
+        self.quota = QuotaMonitor(self) if self.chat_dir else None
+        self.updates = UpdateMonitor(self) if self.chat_dir else None
+        self.usage_dialog = self.update_dialog = None
+        self.watch = False
+        self.working = 0
         self.projects = []
         self.closed = False
         self.last_title = self.provider
@@ -167,6 +174,27 @@ class AntigravityTab(QWidget):
         self._key("Ctrl+Alt+B", self.toggle_right)
         self._key("Ctrl+Shift+F", self.search)
         self._key("Ctrl+Shift+S", self.export)
+        if self.quota:
+            self.quota.changed.connect(self._sync)
+            self.updates.changed.connect(self._sync)
+
+    def keep_current(self):
+        """Let the tab ask the CLI for quota and versions by itself while it is in view."""
+        self.watch = bool(self.quota)
+        if self.watch and self.isVisible():
+            self.quota.wake()
+            self.updates.wake()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.watch and not self.closed:
+            self.quota.wake()
+            self.updates.wake()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if self.quota:
+            self.quota.sleep()
 
     def _restore_layout(self):
         state = read_layout(self.layout_path)
@@ -241,6 +269,12 @@ class AntigravityTab(QWidget):
         layout.addSpacing(5)
         self.title = ElideLabel("", "Caption")
         layout.addWidget(self.title, 1)
+        if self.quota:
+            self.update_chip = tool("update", "", self.show_update, "업데이트", "Notice", 16)
+            self.update_chip.hide()
+            layout.addWidget(self.update_chip)
+            self.quota_chip = tool("usage", "", self.show_usage, "한도")
+            layout.addWidget(self.quota_chip)
         self.jobs = popup(self, "jobs", "모든 프로젝트의 작업 보기", self._jobs_menu, "작업")
         layout.addWidget(self.jobs)
         self.review = tool("right", "파일 · 변경 · 계획 (Ctrl+Alt+B)", self.toggle_right)
@@ -287,8 +321,8 @@ class AntigravityTab(QWidget):
             action.setStyleSheet("QPushButton {min-height:30px; padding:6px 18px; font-size:15px;}")
             main.addWidget(action, 0, center)
         if self.chat_dir:
-            main.addWidget(tool("usage", "모델 그룹별 남은 한도와 초기화 시각", self.show_usage,
-                                "사용량 확인"), 0, center)
+            self.usage_link = tool("usage", "", self.show_usage, "사용량 확인")
+            main.addWidget(self.usage_link, 0, center)
         main.addSpacing(12)
         self.recent_card = frame("Card")
         self.recent_layout = box(self.recent_card, (12, 10, 12, 10), 4)
@@ -299,6 +333,9 @@ class AntigravityTab(QWidget):
         self.cli_note = label("", "Caption", True)
         self.cli_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         main.addWidget(self.cli_note)
+        if self.chat_dir:
+            self.update_link = tool("update", "", self.show_update, "CLI 업데이트 확인", size=16)
+            main.addWidget(self.update_link, 0, center)
         help_btn = tool("tools", "CLI 설치 경로와 로그인, 권한 설정 안내", self.help, "연결 방법 및 단축키", size=16)
         main.addWidget(help_btn, 0, center)
         main.addStretch(5)
@@ -461,10 +498,55 @@ class AntigravityTab(QWidget):
         self.jobs.setText(summary or "작업")
         self.jobs.setToolTip(summary or "모든 작업 보기")
         self.jobs.setIcon(icon("clock", "#ffc389") if waiting else icon("jobs"))
+        if self.quota:
+            self._show_cli(chat)
+            if self.watch and working < self.working:
+                self.quota.expire(self.isVisible())
+        self.working = working
         title = self.provider + (" · " + summary if summary else "")
         if title != self.last_title:
             self.last_title = title
             self.titleChanged.emit(title)
+
+    def _show_cli(self, chat):
+        """Account quota and CLI version in the header, the sidebar and the start screen."""
+        style = Qt.ToolButtonStyle
+        beside = style.ToolButtonIconOnly if self.width() < 560 else style.ToolButtonTextBesideIcon
+        models = chat.options.get("model") if chat else None
+        model = next((caption for caption, value in models[1] if value == models[0]), "") if models else ""
+        found = tightest(self.quota.groups, model)
+        shade = "#ffc389" if found and found[1].left <= LOW else "#8f98a6" if self.quota.note else "#ced6e1"
+        tip = self.quota.summary()
+        for control, text in ((self.quota_chip, f"한도 {brief(found[1].left)}" if found else "한도"),
+                              (self.sidebar.usage, brief(found[1].left) if found else "")):
+            control.setText(text)
+            control.setIcon(icon("usage", shade))
+            control.setToolTip(tip)
+            control.setToolButtonStyle(beside if text else style.ToolButtonIconOnly)
+        # The start screen has no conversation, so it names the group that its figure belongs to.
+        overall = tightest(self.quota.groups)
+        self.usage_link.setText(f"사용량 확인   ·   {overall[0].replace('&', '&&')} {brief(overall[1].left)} 남음"
+                                if overall else "사용량 확인")
+        self.usage_link.setToolTip(tip)
+        updates = self.updates
+        # A connected CLI names its version. The newest one named stands in while --version tells nothing.
+        named = [version_of(project.client.version.encode()) for project in self.projects if project.client]
+        updates.hint = max(filter(None, named), key=order, default="")
+        installed, latest = updates.current, updates.latest
+        self.update_chip.setVisible(updates.available)
+        self.update_chip.setText(f"업데이트 {latest}")
+        self.update_chip.setToolButtonStyle(beside)
+        if updates.available:
+            note = f"Antigravity CLI {installed} → {latest} 업데이트"
+            text = f"CLI {installed} → {latest} 업데이트"
+        else:
+            note = "설치된 Antigravity CLI의 버전과 최신 버전 확인"
+            text = (f"CLI {installed}   ·   최신 버전" if installed and updates.reached else
+                    f"CLI {installed}   ·   업데이트 확인" if installed else "CLI 업데이트 확인")
+        self.update_chip.setToolTip(note)
+        self.update_link.setText(text)
+        self.update_link.setToolTip(note)
+        restyle(self.update_link, "Notice" if updates.available else "")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -569,6 +651,8 @@ class AntigravityTab(QWidget):
         chat = project.current() if project else None
         if self.chat_dir:
             menu_action(menu, "사용량 확인", self.show_usage, "usage")
+            menu_action(menu, f"CLI {self.updates.latest} 업데이트" if self.updates.available else "CLI 업데이트 확인",
+                        self.show_update, "update")
             menu.addSeparator()
         if chat:
             idle = not chat.turns and not chat.loading and not chat.setting
@@ -590,15 +674,26 @@ class AntigravityTab(QWidget):
         menu_action(menu, "연결 방법 및 단축키", self.help, "tools")
 
     def show_usage(self):
-        if self.closed or not self.chat_dir:
+        if self.closed or not self.quota:
             return
         if not self.usage_dialog:
-            self.usage_dialog = UsageDialog(self)
+            self.usage_dialog = UsageDialog(self, self.quota)
         if not self.usage_dialog.isVisible():
-            self.usage_dialog.refresh()
+            self.quota.refresh()
             self.usage_dialog.show()
         self.usage_dialog.raise_()
         self.usage_dialog.activateWindow()
+
+    def show_update(self):
+        if self.closed or not self.updates:
+            return
+        if not self.update_dialog:
+            self.update_dialog = UpdateDialog(self, self.updates)
+        if not self.update_dialog.isVisible():
+            self.update_dialog.check_now()
+            self.update_dialog.show()
+        self.update_dialog.raise_()
+        self.update_dialog.activateWindow()
 
     def cli_path(self):
         return find_agy()
@@ -621,8 +716,12 @@ class AntigravityTab(QWidget):
              "일반 대화나 프로젝트 아래에서 제목을 선택하세요. ＋로 새 대화를 열고 Ctrl+B로 목록을 표시합니다.")),
             ("재시작 후 이어가기", ("탭을 열어 둔 채 종료하면 프로젝트와 선택한 대화, 텍스트 초안이 복원됩니다. "
              "대화를 선택해 CLI에 다시 연결하세요. 첨부는 다시 추가해야 하며 작업과 승인은 자동 재개되지 않습니다.")),
-            ("사용량 확인", ("시작 화면이나 오른쪽 위 … 메뉴에서 모델 그룹별 남은 한도를 확인하세요. "
+            ("사용량 확인", ("위쪽의 한도 표시는 선택한 모델이 속한 그룹에서 가장 적게 남은 한도입니다. 탭이 보이는 동안 "
+             "5분마다, 그리고 답변이 끝난 뒤 다시 조회합니다. 눌러서 그룹별 한도와 초기화까지 남은 시간을 확인하세요. "
              "입력란 아래의 문맥 비율은 현재 대화가 차지하는 토큰 비율입니다.")),
+            ("CLI 업데이트", ("탭을 처음 볼 때와 그 뒤 6시간마다 설치된 버전과 Google이 공개한 최신 버전을 비교합니다. "
+             "새 버전이 있으면 위쪽에 업데이트 버튼이 나타납니다. 버튼이나 … 메뉴의 CLI 업데이트 확인에서 agy update를 "
+             "실행하고, 끝나면 대화를 다시 연결하세요. Antigravity 앱은 사용하지 않습니다.")),
             ("로컬 프로젝트와 권한", ("CLI가 파일을 읽고 수정하며 명령을 실행합니다. 각 작업에는 기존 CLI 권한 규칙이 적용됩니다. "
              "표시된 승인 요청은 이번 한 번만 허용하거나 거부할 수 있습니다. 기본 모드도 임시 폴더나 허용된 경로에서는 변경이 바로 저장될 수 있습니다.")),
             ("대화 기록과 변경", ("MiniBrowser에서 연 대화는 폴더별로 표시합니다. 그 외 대화는 CLI 기록에서 선택하세요. "
@@ -677,6 +776,10 @@ class AntigravityTab(QWidget):
             return True
         if not allow_close(self, self.all_chats(), saved=bool(self.sidebar and os.name == "nt")):
             return False
+        if self.update_dialog and self.update_dialog.running and not confirm(
+                self, f"{self.provider} 닫기", "CLI 업데이트가 진행 중입니다. 닫으면 업데이트를 중단하므로 CLI 설치가 "
+                "완전하지 않을 수 있습니다.", "중단하고 닫기"):
+            return False
         if not self._save_layout():
             return confirm(self, "상태 저장 실패", "프로젝트와 초안을 저장하지 못했습니다. 닫으면 진행 중인 작업이 중단되고 "
                            "저장하지 못한 초안이 사라집니다.", "저장하지 않고 닫기")
@@ -689,6 +792,11 @@ class AntigravityTab(QWidget):
         self.closed = True
         if self.usage_dialog:
             self.usage_dialog.close()
+        if self.update_dialog:
+            self.update_dialog.shutdown()
+        if self.quota:
+            self.quota.shutdown()
+            self.updates.shutdown()
         for project in self.projects:
             project.shutdown()
 
