@@ -917,9 +917,11 @@ class PopupWindow(QMainWindow):
 
 
 class MiniBrowser(QMainWindow):
-    def __init__(self, initial_url=None):
+    def __init__(self, initial_url=None, *, watch_cli=False):
         super().__init__()
         self.setObjectName("MiniBrowser")
+        # Whether the Antigravity tab may ask its CLI for quota and versions without a click.
+        self.watch_cli = watch_cli
         QDir.setSearchPaths("mbicons", [resource_path("assets")])
         self.antigravity_tab = None
         self.codex_tab = None
@@ -1451,6 +1453,8 @@ class MiniBrowser(QMainWindow):
                     from antigravity_tab import AntigravityTab
 
                     self.antigravity_tab = panel = AntigravityTab(self.tabs)
+                    if self.watch_cli:
+                        panel.keep_current()
             except (ImportError, OSError) as error:
                 QMessageBox.warning(self, name, f"{name} 탭을 열 수 없습니다.\n{error}")
                 return None
@@ -2349,7 +2353,7 @@ def main(argv=None):
         if not instance.start_or_forward(initial_url):
             return 0
         relay = start_relay(app)
-        window = MiniBrowser(initial_url)
+        window = MiniBrowser(initial_url, watch_cli=True)
         instance.url_received.disconnect(queue_url)
         instance.url_received.connect(window.open_requested_url)
         window.showMaximized()

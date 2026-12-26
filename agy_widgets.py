@@ -45,6 +45,8 @@ QPushButton#Primary, QToolButton#Primary {background:#386cb0;border-color:#4d80c
 QPushButton#Primary:hover, QToolButton#Primary:hover {background:#437bc2;}
 QPushButton#Primary:pressed, QToolButton#Primary:pressed {background:#2d5d96;}
 QToolButton#Stop {background:#4a3539;border-color:#8e5e62;}
+QToolButton#Notice {color:#ffd9a8;background:#3a3226;border-color:#967342;font-weight:600;padding:4px 8px;}
+QToolButton#Notice:hover {background:#4a3f2e;border-color:#b58a4f;}
 QPushButton:disabled, QToolButton:disabled, QToolButton#Primary:disabled, QPushButton#Primary:disabled
  {color:#a4abba;background:#30343b;border-color:#40454c;}
 QToolButton::menu-indicator, QPushButton::menu-indicator {image:none;width:0;}
@@ -65,6 +67,7 @@ QToolButton#Project:focus, QToolButton#Primary:focus, QPushButton#Primary:focus 
 QScrollArea, QScrollArea > QWidget > QWidget {background:transparent;border:none;}
 QProgressBar {background:#15181d;border:0;border-radius:3px;}
 QProgressBar::chunk {background:#8fc1ff;border-radius:3px;}
+QProgressBar[low="true"]::chunk {background:#ffc389;}
 QScrollBar:vertical {background:transparent;width:10px;}
 QScrollBar:horizontal {background:transparent;height:10px;}
 QScrollBar::handle {background:#555e69;min-width:22px;min-height:22px;border-radius:4px;}
@@ -113,6 +116,7 @@ _PATHS = {
     "plan": "M4 5l2 2 3-4M12 6h8M4 12l2 2 3-4M12 13h8M5 19h2M12 19h8",
     "jobs": "M2 12h5l3-8 4 16 3-8h5",
     "usage": "M4 19h16M6 15v-4M12 15V5M18 15V8",
+    "update": "M12 16V4M7 9l5-5 5 5M5 20h14",
     "fork": "M6 4v11c0 3 2 5 5 5h2M6 10h6q6 0 6-5V4M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M16 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
     "pin": "M9 3l11 0-2 3v5l3 3H6l3-3V6L7 3z M13 14v7",
 }
@@ -226,6 +230,14 @@ def button(text, callback, name=None, primary=False):
     w.setCursor(Qt.CursorShape.PointingHandCursor)
     w.clicked.connect(callback)
     return w
+
+
+def restyle(widget, role):
+    """Change the style role of a widget that is already on screen."""
+    if widget.objectName() != role:
+        widget.setObjectName(role)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
 
 def confirm(parent, title, text, action):

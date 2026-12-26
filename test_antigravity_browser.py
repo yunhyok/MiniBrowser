@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 from PyQt6 import sip
 from PyQt6.QtCore import QCoreApplication, QEvent, Qt, pyqtSignal
@@ -297,6 +297,29 @@ class AntigravityBrowserTests(BrowserFixture):
         self.assertEqual(win.tabs.count(), 1)
         win.antigravity_action.trigger()
         self.assertIsInstance(win.antigravity_tab, FakePanel)
+
+    def test_only_the_started_application_lets_the_antigravity_tab_ask_its_cli_unprompted(self):
+        class Watching(FakePanel):
+            kept = 0
+
+            def keep_current(self):
+                Watching.kept += 1
+
+        win = self.win
+        with patch.dict(sys.modules, antigravity_tab=SimpleNamespace(AntigravityTab=Watching)):
+            win.open_antigravity()
+            self.assertEqual(Watching.kept, 0)
+            win.close_tab(win.tabs.indexOf(win.antigravity_tab))
+            win.watch_cli = True
+            win.open_antigravity()
+            win.open_antigravity()
+            self.assertEqual(Watching.kept, 1)
+            win.open_codex()
+        self.assertIsInstance(win.codex_tab, FakePanel)
+        started = patch.multiple(mb, QApplication=DEFAULT, BrowserInstance=DEFAULT, start_relay=DEFAULT, MiniBrowser=DEFAULT)
+        with started as parts, patch.object(sys, "excepthook", sys.excepthook):
+            mb.main(["MiniBrowser"])
+        parts["MiniBrowser"].assert_called_once_with(None, watch_cli=True)
 
     def test_web_commands_and_background_events_leave_panel_untouched(self):
         win = self.win
