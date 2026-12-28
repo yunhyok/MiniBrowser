@@ -882,6 +882,7 @@ class MiniBrowser(QMainWindow):
         self._active_tab = None
         self._find_view = None
         self._find_request = None
+        self._find_replaced = None
         self.fullscreen_view = None
         self._hidden_for_fullscreen = []
         self._state_before_fullscreen = Qt.WindowState.WindowNoState
@@ -1548,6 +1549,7 @@ class MiniBrowser(QMainWindow):
             browser.reload()
 
     def tab_url_changed(self, browser, url):
+        self.end_find_with_page(browser)
         if browser is self.tabs.currentWidget():
             self.update_url(url)
             self.update_navigation_actions()
@@ -1557,6 +1559,7 @@ class MiniBrowser(QMainWindow):
             self.tab_icon_changed(browser, browser.icon())
 
     def tab_title_changed(self, browser, title):
+        self.end_find_with_page(browser)
         index = self.tabs.indexOf(browser)
         if index >= 0:
             service = web_service(browser.url())
@@ -1579,18 +1582,23 @@ class MiniBrowser(QMainWindow):
     def tab_load_started(self, browser):
         browser.setProperty("is_loading", True)
         if browser is self.tabs.currentWidget():
-            # The matches belong to the page that is being replaced.
-            self.hide_find_bar()
+            # A link to a download starts a load as well, and the page stays. Wait until another page is there.
+            if self._find_replaced is None and not self.find_bar.isHidden():
+                self._find_replaced = (browser, browser.history().currentItem().lastVisited())
             self.progress_bar.setValue(0)
             self.progress_bar.setVisible(self.fullscreen_view is None)
             self.update_navigation_actions()
 
     def tab_load_progress(self, browser, value):
+        self.end_find_with_page(browser)
         if browser is self.tabs.currentWidget():
             self.progress_bar.setValue(value)
 
     def tab_load_finished(self, browser, ok):
         browser.setProperty("is_loading", False)
+        self.end_find_with_page(browser)
+        if self._find_replaced is not None and self._find_replaced[0] is browser:
+            self._find_replaced = None
         if browser is self.tabs.currentWidget():
             self.progress_bar.hide()
             self.progress_bar.setValue(0)
@@ -1692,6 +1700,7 @@ class MiniBrowser(QMainWindow):
 
     def hide_find_bar(self, focus=True):
         view, self._find_view, self._find_request = self._find_view, None, None
+        self._find_replaced = None
         if view is not None and not sip.isdeleted(view):
             view.page().findText("")  # removes the highlights
         if self.find_bar.isHidden():
@@ -1704,6 +1713,15 @@ class MiniBrowser(QMainWindow):
         # Focus returns to the page from the find field, and stays wherever else it was.
         if focus and searching and browser is not None:
             browser.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def end_find_with_page(self, browser):
+        """The matches belong to the page that was searched. Close the bar once a load has replaced that page."""
+        if self._find_replaced is None or self._find_replaced[0] is not browser:
+            return
+        # Qt has no signal for this. The time of the visit changes with every page that arrives, a reload included,
+        # and not with a load that ends as a download, without content or before the server answered.
+        if browser.history().currentItem().lastVisited() != self._find_replaced[1]:
+            self.hide_find_bar()
 
     def find_step(self, backward):
         if self.find_bar.isHidden() or not self.find_edit.text():

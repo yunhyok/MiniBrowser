@@ -2,6 +2,7 @@
 import contextlib
 import html
 import io
+import socket
 import sys
 import tempfile
 import threading
@@ -38,6 +39,11 @@ PAGES = {
         "<form id=export method=post action='/export.zip'><input name=rows value='1 2'></form>"
     ),
     "/closing": "<title>closing</title>",
+    "/files": (
+        "<title>files</title><p>alpha beta alpha</p><a id=report href='/report'>report</a>"
+        "<a id=zip href='/file.zip'>file</a><a id=late href='/late'>late</a><a id=other href='/other'>other</a>"
+        "<form id=export method=post action='/export.zip'><input name=rows value=1></form>"
+    ),
 }
 
 
@@ -58,7 +64,14 @@ class Pages(BaseHTTPRequestHandler):
             self.send_header("Location", "/moved.zip")
             self.end_headers()
             return
-        download = path.endswith(".zip")
+        if path == "/empty":
+            self.send_response(204)
+            self.end_headers()
+            return
+        if path == "/late":
+            time.sleep(0.6)  # The browser cannot know yet that a file is coming.
+        # An address without a file name is only known as a download from the answer.
+        download = path.endswith(".zip") or path in ("/report", "/late")
         # Unfinished for five seconds, or for a moment, unless the browser stops it first.
         chunks = 100 if path in ("/slow.zip", "/stalled") else 8 if path == "/only.zip" else 0
         self.send_response(200)
@@ -254,6 +267,97 @@ class PageTests(PageFixture):
         self.wait_for(lambda: win.find_bar.isHidden())
         self.loaded(other, "Text")
         self.assertFalse(win.find_count.text())
+
+    def search(self, text, total):
+        """Search anew. Chromium goes on from the last match, so the first one is not always 1."""
+        self.win.hide_find_bar()
+        self.win.find_edit.clear()
+        self.win.find_action.trigger()
+        self.win.find_edit.setText(text)
+        self.wait_for(lambda: self.win.find_count.text().endswith(f" / {total}"))
+        return self.win.find_count.text()
+
+    def test_find_bar_stays_when_a_load_ends_without_another_page(self):
+        win, view = self.win, self.go("/files", "files")
+        started, finished = [], []
+        view.loadStarted.connect(lambda: started.append(True))
+        view.loadFinished.connect(finished.append)
+
+        def stays(act):
+            count = self.search("alpha", 2)
+            started.clear()
+            finished.clear()
+            act()
+            self.wait_for(lambda: finished)
+            self.assertEqual((started, finished), ([True], [False]))
+            self.wait_for(lambda: not win.active_downloads)
+            QTest.qWait(100)
+            self.assertEqual(view.title(), "files")
+            self.assertTrue(win.find_bar.isVisible())
+            self.assertIs(win.focusWidget(), win.find_edit)
+            # The matches are still there to step through.
+            self.assertEqual(win.find_count.text(), count)
+            QTest.keyClick(win.find_edit, Qt.Key.Key_Return)
+            self.wait_for(lambda: win.find_count.text() == ("2 / 2" if count == "1 / 2" else "1 / 2"))
+
+        def click(name):
+            return lambda: view.page().runJavaScript(f"document.getElementById('{name}').click()")
+
+        for name, act, saved in (
+            ("answered with a file", click("report"), "report"),
+            ("address of a file", click("zip"), "file.zip"),
+            ("file after a wait", click("late"), "late"),
+            ("form", lambda: view.page().runJavaScript("document.getElementById('export').submit()"), "export.zip"),
+            ("typed address", lambda: view.setUrl(mb.QUrl(self.address("/late?typed"))), "late (1)"),
+        ):
+            with self.subTest(name):
+                stays(act)
+                self.wait_for(lambda: (self.folder / saved).exists())
+        with self.subTest("no content"):
+            stays(lambda: view.setUrl(mb.QUrl(self.address("/empty"))))
+
+        # A page that follows such a load still ends the search.
+        self.search("alpha", 2)
+        click("other")()
+        self.loaded(view, "Other")
+        self.assertTrue(win.find_bar.isHidden())
+
+    def test_find_bar_closes_with_every_kind_of_page_change(self):
+        win, view = self.win, self.view
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            refused = f"http://127.0.0.1:{unused.getsockname()[1]}/"
+        for name, act in (
+            ("link", lambda: view.page().runJavaScript("document.getElementById('other').click()")),
+            ("reload", view.reload),
+            ("same address", lambda: view.setUrl(view.url())),
+            ("back", view.back),
+            ("error page", lambda: view.setUrl(mb.QUrl(refused))),
+        ):
+            with self.subTest(name):
+                self.go("/text", "Text")
+                self.go("/files", "files")
+                self.search("alpha", 2)
+                finished = []
+                connection = view.loadFinished.connect(finished.append)
+                act()
+                self.wait_for(lambda: finished)
+                view.loadFinished.disconnect(connection)
+                self.assertTrue(win.find_bar.isHidden())
+                self.assertFalse(win.find_count.text())
+                self.assertIn(win.focusWidget(), (view, view.focusProxy()))
+
+        # The new page is enough. The bar does not wait for the rest of it.
+        self.go("/files", "files")
+        self.search("alpha", 2)
+        view.setUrl(mb.QUrl(self.address("/stalled")))
+        self.wait_for(lambda: win.find_bar.isHidden(), 3)
+        self.assertTrue(view.property("is_loading"))
+        # A search that starts while the page is still arriving belongs to it.
+        win.find_action.trigger()
+        view.stop()
+        self.wait_for(lambda: not view.property("is_loading"))
+        self.assertTrue(win.find_bar.isVisible())
 
     def test_zoom_keys_step_like_a_browser_and_stay_with_their_tab(self):
         win, view = self.win, self.view
