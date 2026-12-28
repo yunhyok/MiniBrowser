@@ -2,6 +2,7 @@ import html
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -24,6 +25,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWebEngineCore import (
     QWebEngineDownloadRequest,
     QWebEnginePage,
+    QWebEnginePermission,
     QWebEngineProfile,
     QWebEngineSettings,
 )
@@ -88,6 +90,7 @@ APP_DATA_DIR = os.path.join(
 PROFILE_DIR = os.path.join(APP_DATA_DIR, "profile")
 CACHE_DIR = os.path.join(APP_DATA_DIR, "cache")
 SETTINGS_FILE = os.path.join(APP_DATA_DIR, "settings.json")
+CLEAR_SITE_DATA_FILE = os.path.join(APP_DATA_DIR, "clear-site-data.requested")
 ERROR_LOG_FILE = os.path.join(APP_DATA_DIR, "error.log")
 ERROR_LOG_LIMIT = 256 * 1024
 WEB_SCHEMES = {"http", "https", "file", "view-source", "about", "data", "blob"}
@@ -393,6 +396,44 @@ def next_zoom(current, step):
     if step > 0:
         return next((level for level in ZOOM_LEVELS if level > current + 0.005), ZOOM_LEVELS[-1])
     return next((level for level in reversed(ZOOM_LEVELS) if level < current - 0.005), ZOOM_LEVELS[0])
+
+
+def clear_requested_site_data(seconds=5):
+    """Delete the web profile and cache if the user asked for it. Call before any page opens the profile."""
+    if not os.path.exists(CLEAR_SITE_DATA_FILE):
+        return False
+    for folder in (PROFILE_DIR, CACHE_DIR):
+        deadline = time.monotonic() + seconds
+        while os.path.lexists(folder):
+            try:
+                shutil.rmtree(folder)
+            except OSError as error:
+                # Web processes of the window that just closed can hold their files for a moment.
+                if time.monotonic() >= deadline:
+                    raise OSError(
+                        "Saved sign-ins could not be deleted. Close any remaining MiniBrowser "
+                        f"processes and start MiniBrowser again.\n\n{error}"
+                    ) from error
+                time.sleep(0.1)
+    # Removed last, so that an interrupted deletion continues at the next start.
+    os.remove(CLEAR_SITE_DATA_FILE)
+    return True
+
+
+def site_address(url):
+    """The scheme, host and port of an address, with an international host name in its ASCII form."""
+    return url.adjusted(
+        QUrl.UrlFormattingOption.RemovePath | QUrl.UrlFormattingOption.RemoveQuery
+        | QUrl.UrlFormattingOption.RemoveFragment | QUrl.UrlFormattingOption.RemoveUserInfo
+    ).toString(QUrl.ComponentFormattingOption.FullyEncoded)
+
+
+def may_ask_for_clipboard(origin):
+    """Sites need HTTPS. Pages served by this computer do not leave it."""
+    return bool(origin.host()) and (
+        origin.scheme() == "https"
+        or origin.scheme() == "http" and origin.host() in {"localhost", "127.0.0.1", "::1"}
+    )
 
 
 def log_unhandled_error(kind, trace, path=None):
@@ -753,6 +794,12 @@ class DownloadPage(QWebEnginePage):
             profile = QWebEngineProfile.defaultProfile()
         super().__init__(profile, parent or browser_window)
         self.browser_window = browser_window
+        self.permissionRequested.connect(self.handle_permission_request)
+
+    def handle_permission_request(self, permission):
+        if permission.permissionType() == QWebEnginePermission.PermissionType.ClipboardReadWrite:
+            # The signal's object does not outlive this call, and the answer comes later.
+            self.browser_window.queue_clipboard_request(self, QWebEnginePermission(permission))
 
     def createWindow(self, window_type):
         if window_type == QWebEnginePage.WebWindowType.WebBrowserTab:
@@ -895,6 +942,8 @@ class MiniBrowser(QMainWindow):
         self.download_history = []
         self.latest_download_status = ""
         self.external_prompt_open = False
+        self.clipboard_requests = []
+        self.clipboard_prompt_open = False
         self.settings_data = load_settings()
         self.home_page = self.settings_data["home_page"]
         self.download_dir = self.settings_data["download_dir"]
@@ -921,8 +970,9 @@ class MiniBrowser(QMainWindow):
         profile.setPersistentCookiesPolicy(
             QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
         )
+        # Clipboard access lasts until MiniBrowser closes. There is no list to withdraw it from.
         profile.setPersistentPermissionsPolicy(
-            QWebEngineProfile.PersistentPermissionsPolicy.StoreOnDisk
+            QWebEngineProfile.PersistentPermissionsPolicy.StoreInMemory
         )
         configure_profile_headers(profile)
         profile.downloadRequested.connect(self.handle_download)
@@ -1319,6 +1369,11 @@ class MiniBrowser(QMainWindow):
         default_browser_action = QAction("Default Browser Settings...", self)
         default_browser_action.triggered.connect(self.open_default_browser_settings)
         settings_menu.addAction(default_browser_action)
+
+        settings_menu.addSeparator()
+        self.clear_sign_ins_action = QAction("Clear Saved Sign-ins...", self)
+        self.clear_sign_ins_action.triggered.connect(self.clear_saved_sign_ins)
+        settings_menu.addAction(self.clear_sign_ins_action)
 
     def open_default_browser_settings(self):
         if not QDesktopServices.openUrl(QUrl("ms-settings:defaultapps")):
@@ -2072,6 +2127,50 @@ class MiniBrowser(QMainWindow):
 
         return False
 
+    def queue_clipboard_request(self, page, permission):
+        self.clipboard_requests.append((page, permission))
+        # A dialog must not run inside the page's own signal.
+        QTimer.singleShot(0, self.answer_clipboard_requests)
+
+    def answer_clipboard_requests(self):
+        if self.clipboard_prompt_open:
+            return
+        self.clipboard_prompt_open = True
+        try:
+            while self.clipboard_requests:
+                page, permission = self.clipboard_requests.pop(0)
+                if sip.isdeleted(page) or not permission.isValid():
+                    continue
+                state = permission.state()
+                if state == QWebEnginePermission.State.Ask:
+                    allowed = self.confirm_clipboard_access(page, permission.origin())
+                else:
+                    # The same site asked again while its first question was open.
+                    allowed = state == QWebEnginePermission.State.Granted
+                if sip.isdeleted(page) or not permission.isValid():
+                    continue
+                if allowed:
+                    permission.grant()
+                else:
+                    permission.deny()
+        finally:
+            self.clipboard_prompt_open = False
+
+    def confirm_clipboard_access(self, page, origin):
+        if not may_ask_for_clipboard(origin):
+            return False
+        site, shown_page = site_address(origin), site_address(page.url())
+        embedded = f"\nIt is part of the page {shown_page}." if shown_page != site else ""
+        view = QWebEngineView.forPage(page)
+        return QMessageBox.question(
+            view.window() if view is not None else self, "Clipboard access",
+            f"{site} wants to read and change the clipboard.{embedded}\n\n"
+            "It can then read anything you copy, in any program, while you use the page. "
+            "Your answer applies until MiniBrowser closes.\n\nAllow this site?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
+
     def open_download_url(self, url, page=None):
         if page is None:
             browser = self.current_browser()
@@ -2277,6 +2376,27 @@ class MiniBrowser(QMainWindow):
         self.home_page = new_home_page
         self.persist_user_settings()
 
+    def clear_saved_sign_ins(self):
+        if QMessageBox.question(
+            self, "Clear saved sign-ins",
+            "Sign out of every website and delete all cookies, website data and cache?\n\n"
+            "MiniBrowser closes now and deletes them the next time it starts. "
+            "Bookmarks, settings, downloaded files and the Codex and Antigravity sign-ins stay.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            with open(CLEAR_SITE_DATA_FILE, "w", encoding="utf-8"):
+                pass
+        except OSError as error:
+            QMessageBox.warning(self, "Clear saved sign-ins", f"Nothing was deleted.\n\n{error}")
+            return
+        # A running download or CLI task can keep the window open. Then nothing may be deleted later.
+        if not self.close():
+            os.remove(CLEAR_SITE_DATA_FILE)
+            self.show_status_message("Saved sign-ins were kept because MiniBrowser stayed open.")
+
     def choose_download_folder(self):
         selected = QFileDialog.getExistingDirectory(
             self,
@@ -2315,6 +2435,7 @@ def main(argv=None):
         instance.url_received.connect(queue_url)
         if not instance.start_or_forward(initial_url):
             return 0
+        clear_requested_site_data()
         relay = start_relay(app)
         window = MiniBrowser(initial_url, watch_cli=True)
         instance.url_received.disconnect(queue_url)
