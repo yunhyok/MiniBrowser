@@ -95,6 +95,11 @@ The same commands are in the **View** menu. Videos and slides can use the whole 
 - Page titles and bookmark names appear as plain text in tabs and tooltips, even when they contain `&` or HTML.
 - After an unexpected error in the interface, MiniBrowser keeps tabs, downloads and CLI sessions open. It records the time, version, error type and code location in `%LOCALAPPDATA%\MiniBrowser\error.log`, never page addresses or message text.
 
+## Clipboard access and saved sign-ins
+
+- A site that wants to read the clipboard, for example for its own Paste button, now causes a question that names the site. Before this, such a request never got an answer. Only HTTPS sites and pages from this computer can ask. The answer applies to that site until MiniBrowser closes. `Ctrl+V` and copying by a click work without the question.
+- **Settings > Clear Saved Sign-ins...** signs out of every website. MiniBrowser closes, and deletes all cookies, website data and cache the next time it starts. Bookmarks, settings, downloaded files and the CLI sign-ins stay. If a remaining process still holds the files, MiniBrowser says so, does not start and tries again at the next start.
+
 [한국어 사용 안내 · 웹 탭](docs/browser-ko.md)
 
 ## Controls and fixes
